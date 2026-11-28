@@ -1,8 +1,8 @@
 name: Docker
 
 # Tag v* publishes to GHCR with SBOM + provenance attestation.
-# metadata-action flavor latest=auto: a v0.7.x tag also moves
-# ghcr.io/qntx/facilitator:latest and :0. Operators pin a 0.7.1+ tag or a digest.
+# metadata-action flavor latest=auto: a v0.8.x tag also moves
+# ghcr.io/qntx/facilitator:latest and :0. Operators pin :0.8.0 or a digest.
 # :0.7.0 is known-bad (USER 65532 cannot traverse /etc/facilitator).
 # pull_request and workflow_dispatch are build-only (push: false, no SBOM).
 # linux/amd64 only: Dockerfile runs native cargo; dual-arch would QEMU-compile r402.

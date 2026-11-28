@@ -13,7 +13,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: ghcr.io/qntx/facilitator:0.7.1
+    image: ghcr.io/qntx/facilitator:0.8.0
     platform: linux/amd64
     restart: unless-stopped
     ports:

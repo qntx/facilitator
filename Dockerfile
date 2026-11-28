@@ -3,7 +3,7 @@
 # Multi-stage build. Runtime is distroless (no shell, no curl).
 # HEALTHCHECK is omitted: compose/k8s HTTP probes on /healthz and /readyz.
 #
-#   docker buildx build --load --platform linux/amd64 -t ghcr.io/qntx/facilitator:0.7.1 .
+#   docker buildx build --load --platform linux/amd64 -t ghcr.io/qntx/facilitator:0.8.0 .
 #   OrbStack: docker-buildx build --load --platform linux/amd64 …
 
 ARG RUST_VERSION=1.95
