@@ -20,7 +20,7 @@ backoff_initial = "500ms"
 backoff_max = "4s"
 # Maximum simultaneous settlements and SQLite queue bound.
 max_in_flight = 256
-# Time allowed for pending settlements to drain after the first stop signal.
+# Drain budget after the first stop signal; must exceed the largest network RPC call budget.
 shutdown_grace = "25s"
 
 [ledger]

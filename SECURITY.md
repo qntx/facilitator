@@ -109,6 +109,18 @@ metrics, logs and lifecycle.
   `Display` and a redacted `Debug`, so they are unloggable by
   construction.
 
+### Shutdown
+
+- The first termination signal stops accepting new work and waits up to
+  `settle.shutdown_grace` for in-flight settlements. Validation requires
+  the grace to exceed the largest configured network RPC call budget, so
+  a settlement that is preparing or submitting has at least one full RPC
+  call budget to record and send its transaction before the process
+  exits.
+- Settlement keys still running when the grace ends are logged at `warn`.
+  Their ledger records are durable and reconcile on the next call with
+  the same claimant.
+
 ### What is out of scope
 
 - The facilitator hosts no admin API, no settlement lookup, no discovery

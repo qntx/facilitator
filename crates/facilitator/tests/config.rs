@@ -170,11 +170,14 @@ min_native_balance = "10000000000000000"
     }
 
     #[test]
-    fn c6_shutdown_grace_covers_settlement() {
-        let boundary = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"20s\"");
+    fn c6_shutdown_grace_exceeds_rpc_budget() {
+        let boundary = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"17001ms\"");
         accept(&boundary);
-        let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"19s\"");
-        assert!(matches!(refuse(&text), ConfigError::ShutdownGrace));
+        let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"17s\"");
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::ShutdownGraceBelowRpcBudget { index: 0 }
+        ));
     }
 
     #[test]

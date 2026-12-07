@@ -487,9 +487,12 @@ pub enum ConfigError {
     /// Backoff ordering is invalid.
     #[error("settle.backoff_initial must be <= settle.backoff_max < settle.timeout")]
     BackoffOrder,
-    /// Shutdown grace is shorter than the settlement timeout.
-    #[error("settle.shutdown_grace must be at least settle.timeout")]
-    ShutdownGrace,
+    /// Shutdown grace does not exceed one network's RPC call budget.
+    #[error("settle.shutdown_grace must be greater than network[{index}].rpc call budget")]
+    ShutdownGraceBelowRpcBudget {
+        /// Network array index.
+        index: usize,
+    },
     /// The memory ledger requires development mode.
     #[error("ledger.backend memory requires --dev")]
     MemoryLedgerRequiresDev,

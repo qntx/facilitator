@@ -40,9 +40,6 @@ fn validate_server_and_settle(config: &Config) -> Result<(), ConfigError> {
     {
         return Err(ConfigError::BackoffOrder);
     }
-    if config.settle.shutdown_grace < config.settle.timeout {
-        return Err(ConfigError::ShutdownGrace);
-    }
     Ok(())
 }
 
@@ -63,7 +60,7 @@ fn validate_networks(config: &Config) -> Result<(), ConfigError> {
     for (index, network) in config.network.iter().enumerate() {
         validate_rpc_budget(config, index, network)?;
     }
-    Ok(())
+    validate_shutdown_grace(config)
 }
 
 fn validate_network_shape(index: usize, network: &NetworkConfig) -> Result<(), ConfigError> {
@@ -145,18 +142,39 @@ fn validate_signer_use(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+fn rpc_call_budget(network: &NetworkConfig) -> Option<Duration> {
+    let calls = network.rpc_timeout.checked_mul(3);
+    match &network.family {
+        Family::Evm(_) => calls.and_then(|call| call.checked_add(Duration::from_secs(2))),
+        Family::Svm(_) => calls.and_then(|call| call.checked_add(SVM_MAX_RETRY_BACKOFF)),
+    }
+}
+
 fn validate_rpc_budget(
     config: &Config,
     index: usize,
     network: &NetworkConfig,
 ) -> Result<(), ConfigError> {
-    let calls = network.rpc_timeout.checked_mul(3);
-    let budget = match &network.family {
-        Family::Evm(_) => calls.and_then(|call| call.checked_add(Duration::from_secs(2))),
-        Family::Svm(_) => calls.and_then(|call| call.checked_add(SVM_MAX_RETRY_BACKOFF)),
-    };
-    if budget.is_none_or(|budget| config.settle.timeout <= budget) {
+    if rpc_call_budget(network).is_none_or(|budget| config.settle.timeout <= budget) {
         return Err(ConfigError::RpcBudget { index });
+    }
+    Ok(())
+}
+
+fn validate_shutdown_grace(config: &Config) -> Result<(), ConfigError> {
+    let mut largest: Option<(usize, Duration)> = None;
+    for (index, network) in config.network.iter().enumerate() {
+        let Some(budget) = rpc_call_budget(network) else {
+            return Err(ConfigError::ShutdownGraceBelowRpcBudget { index });
+        };
+        if largest.is_none_or(|(_, current)| budget > current) {
+            largest = Some((index, budget));
+        }
+    }
+    if let Some((index, budget)) = largest
+        && config.settle.shutdown_grace <= budget
+    {
+        return Err(ConfigError::ShutdownGraceBelowRpcBudget { index });
     }
     Ok(())
 }

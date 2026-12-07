@@ -27,7 +27,7 @@
 //! backoff_initial = "500ms"
 //! backoff_max = "4s"
 //! max_in_flight = 256                # nonzero
-//! shutdown_grace = "25s"
+//! shutdown_grace = "25s"                # must exceed every network RPC call budget
 //!
 //! [ledger]
 //! backend = "sqlite"                 # or development-only "memory"
@@ -136,9 +136,11 @@
 //! engine is not ready, or when no network is ready. Startup mismatches and
 //! unavailable identity probes are fatal; low signer balances are warnings. Metrics
 //! use the `facilitator_` Prometheus series documented in `metrics.rs` with closed
-//! label sets. The first termination signal drains the engine for
+//! label sets. The first termination signal drains the engine for up to
 //! `settle.shutdown_grace`, stops listeners within `server.request_timeout` and
-//! exits zero; a second signal forces exit one.
+//! exits zero; settlement keys still running when the grace ends are logged and
+//! reconcile on a later call with the same claimant. A second signal forces exit
+//! one.
 //!
 //! # External additions this product waits for
 //!

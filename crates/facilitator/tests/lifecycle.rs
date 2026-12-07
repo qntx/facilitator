@@ -12,10 +12,11 @@ mod tests {
     )]
 
     use std::collections::{BTreeMap, BTreeSet};
+    use std::io;
     use std::net::SocketAddr;
     use std::num::NonZeroU32;
-    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
     use facilitator::http::{HttpSettings, ReadyHandle, router as product_router};
@@ -34,7 +35,11 @@ mod tests {
     fn engine(script: ChainScript) -> Facilitator {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let ledger = Arc::new(MemoryLedger::new(100, Arc::clone(&clock)));
-        let mechanism = FakeMechanism::new(BTreeMap::from([("life".to_owned(), script)])).unwrap();
+        let mechanism = FakeMechanism::new(BTreeMap::from([
+            ("grace-pending".to_owned(), script.clone()),
+            ("life".to_owned(), script),
+        ]))
+        .unwrap();
         FacilitatorBuilder::new(
             r402::facilitator::Runtime {
                 clock,
@@ -94,6 +99,38 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for LogWriter {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            let mut output = self
+                .0
+                .lock()
+                .map_err(|_| io::Error::other("log capture lock poisoned"))?;
+            io::Write::write(&mut *output, buffer)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    static LOG_CAPTURE: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+
+    fn captured_logs() -> Arc<Mutex<Vec<u8>>> {
+        Arc::clone(LOG_CAPTURE.get_or_init(|| {
+            let buffer = Arc::new(Mutex::new(Vec::new()));
+            let writer = LogWriter(Arc::clone(&buffer));
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            let _subscriber_result = tracing::subscriber::set_global_default(subscriber);
+            buffer
+        }))
+    }
+
     struct Running {
         exit: tokio::task::JoinHandle<Exit>,
         signals: mpsc::Sender<Signal>,
@@ -134,7 +171,11 @@ mod tests {
     }
 
     fn payment() -> Vec<u8> {
-        serde_json::to_vec(&fake_request("life", UnixTime::from_secs(4_000_000_000)).unwrap())
+        payment_with_nonce("life")
+    }
+
+    fn payment_with_nonce(nonce: &str) -> Vec<u8> {
+        serde_json::to_vec(&fake_request(nonce, UnixTime::from_secs(4_000_000_000)).unwrap())
             .unwrap()
     }
 
@@ -202,10 +243,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn short_grace_reports_pending_keys() {
+        captured_logs();
         let script = ChainScript::send(&vec![ObserveStep::NotYet; 1_000]);
         let running = start(script, Duration::ZERO);
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let settle = tokio::spawn(post(running.address, "/settle", payment()));
+        let settle = tokio::spawn(post(
+            running.address,
+            "/settle",
+            payment_with_nonce("grace-pending"),
+        ));
         tokio::time::sleep(Duration::from_millis(50)).await;
         running.signals.send(Signal::Interrupt).await.unwrap();
         let exit = tokio::time::timeout(Duration::from_secs(2), running.exit)
@@ -216,7 +262,10 @@ mod tests {
             Exit::Clean { pending } => pending,
             Exit::Forced => Vec::new(),
         };
-        assert_ne!(pending, Vec::<String>::new());
+        assert_eq!(pending, vec!["fake:grace-pending".to_owned()]);
+        let logs = String::from_utf8(captured_logs().lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("settlements still pending"));
+        assert!(logs.contains("fake:grace-pending"));
         drop(settle);
     }
 
