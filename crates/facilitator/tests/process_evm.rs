@@ -781,7 +781,6 @@ mod tests {
         else {
             panic!("second anvil did not start");
         };
-        second.anvil.fund(chain.facilitator_address).await;
         let temp = tempdir();
         let mut other = AuthKeySpec {
             id: "process-other".to_owned(),
