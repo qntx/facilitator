@@ -215,8 +215,13 @@ mod tests {
     #[test]
     fn readiness_json_preserves_balances_above_u64_max() {
         let mut snapshot = ready_snapshot();
-        snapshot.networks[0].signers[0].balance = Some(u128::MAX);
-        snapshot.networks[0].signers[0].minimum = u128::MAX;
+        let signer = snapshot
+            .networks
+            .get_mut(0)
+            .and_then(|network| network.signers.get_mut(0))
+            .expect("ready fixture has one signer");
+        signer.balance = Some(u128::MAX);
+        signer.minimum = u128::MAX;
         let (_, body) = status(&snapshot, false, true);
         let expected = u128::MAX.to_string();
         assert_eq!(
