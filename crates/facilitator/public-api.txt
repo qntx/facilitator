@@ -1,0 +1,67 @@
+module cli — Command-line parsing and execution.
+struct cli::Cli — The facilitator command-line interface.
+enum cli::CliError — Why command execution failed.
+enum cli::Command — Facilitator commands.
+function cli::run — Executes the parsed command.
+module config — Typed configuration document, literal-secret scan and cross-field validation.
+struct config::AtaSponsorship — Associated-token-account sponsorship policy.
+struct config::Auth — Authentication settings.
+struct config::AuthKey — One bearer credential digest and its scope.
+struct config::Config — The full configuration document.
+enum config::ConfigError — Why configuration loading or validation failed.
+struct config::Cors — CORS settings.
+struct config::EvmConfig — EVM network configuration.
+enum config::Family — Family-specific network configuration.
+struct config::KeyId — A validated authentication key identifier.
+method config::KeyId::as_str — The identifier text.
+enum config::Ledger — Settlement ledger configuration, internally tagged by `backend`.
+struct config::Limits — Rate-limit settings.
+struct config::Mode — Execution mode and process-environment inputs to validation.
+method config::Mode::new — Builds the mode from the process environment.
+method config::Mode::without_overlays — A mode with no listen-address overlays.
+struct config::NetworkConfig — One configured network.
+enum config::RpcSource — One RPC endpoint secret source, externally tagged so exactly one key is present.
+struct config::Server — HTTP server settings.
+struct config::Settle — Settlement engine settings.
+struct config::SvmConfig — Solana network configuration.
+struct config::SvmLimits — Solana-specific limits.
+module config::duration — The one-term duration grammar used by the configuration file.
+enum config::duration::DurationError — Why a duration string is invalid.
+function config::duration::deserialize — Serde deserializer for the duration grammar.
+function config::duration::parse — Parses `<u64><unit>` where unit is `ms`, `s`, `m` or `h`.
+module config::literal — Literal-secret scan of the raw TOML document.
+struct config::literal::LiteralSecret — A literal secret found at a dotted TOML path.
+enum config::literal::LiteralSecretKind — The kind of literal secret found.
+function config::literal::scan — Scans a raw TOML value before typed deserialization.
+function config::load — Loads and validates configuration from `path`.
+function config::load_str — Loads and validates configuration from a string, using `path` for diagnostics and base paths.
+module config::validate — Cross-field configuration rules.
+function config::validate::validate — Validates every cross-field rule of the configuration schema.
+module rpc — Loading and validating RPC endpoint secrets.
+struct rpc::NetworkRpc — Parsed endpoints of one network in configured failover order.
+enum rpc::RpcEndpoint — One parsed RPC endpoint.
+enum rpc::RpcLoadError — Why RPC endpoint loading failed.
+function rpc::load — Loads every RPC endpoint secret and parses it with the family-specific r402 type.
+module secret — Secret values and the file or environment sources that provide them.
+trait secret::Env — Access to environment variables, injected for tests.
+trait method secret::Env::var — Reads one environment variable, or `None` when unset or not Unicode.
+struct secret::Secret — A secret string whose memory is zeroized on drop.
+method secret::Secret::as_str — The secret value for immediate parsing or use.
+enum secret::SecretError — Why a secret could not be loaded.
+enum secret::SecretSource — A source of one secret value.
+method secret::SecretSource::load — Loads the secret, resolving relative file paths against `base`.
+struct secret::SystemEnv — The process environment.
+module signer — Loading and parsing signer keys once per configured signer id.
+enum signer::Family — A chain family supported by the facilitator.
+enum signer::Signer — One loaded signer.
+method signer::Signer::address — The public signer address. This never includes key material.
+method signer::Signer::family — The family this signer belongs to.
+enum signer::SignerError — Why signer loading failed.
+struct signer::Signers — Loaded signers keyed by signer id.
+method signer::Signers::get — Returns one loaded signer.
+method signer::Signers::is_empty — Whether no signers are loaded.
+method signer::Signers::iter — Iterates over signer ids and signers in sorted order.
+method signer::Signers::len — Number of loaded signers.
+function signer::load — Loads every configured signer once and logs its public address.
+module telemetry — Process telemetry initialization.
+function telemetry::install — Installs JSON logging to stderr with a `RUST_LOG` filter defaulting to `info`.
