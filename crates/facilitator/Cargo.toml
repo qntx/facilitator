@@ -23,12 +23,16 @@ name = "facilitator"
 path = "src/main.rs"
 
 [dependencies]
-r402 = { workspace = true, features = ["facilitator", "ledger-sqlite", "http-server", "evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+r402 = { workspace = true, features = ["facilitator", "axum", "ledger-sqlite", "http-server", "evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
 
 bs58                        = { workspace = true }
 axum                        = { workspace = true }
 clap                        = { workspace = true }
 hex                         = { workspace = true }
+tower-http                  = { workspace = true }
+subtle                      = { workspace = true }
+sha2                        = { workspace = true }
+governor                    = { workspace = true }
 metrics                     = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 reqwest                     = { workspace = true }
@@ -43,6 +47,8 @@ url                         = { workspace = true }
 zeroize                     = { workspace = true }
 
 [dev-dependencies]
+r402-testkit  = { workspace = true }
+tower         = { workspace = true }
 solana-keypair = { workspace = true }
 tempfile       = { workspace = true }
 
