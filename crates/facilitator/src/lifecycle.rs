@@ -1,7 +1,6 @@
 //! Serving lifecycle, graceful shutdown and signal handling.
 
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use r402::facilitator::Facilitator;
