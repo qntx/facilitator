@@ -112,9 +112,9 @@ min_native_balance = 100000000
         let (config, env) = fixture();
         let signers = signer::load(&config, &env).unwrap();
         let rpc = rpc::load(&config, &env).unwrap();
-        let wired = wiring::build(&config, signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
         assert_eq!(wired.probes.len(), 2);
-        assert!(wired.sweeper.is_none());
+        assert!(wired.sqlite.is_none());
         let supported = wired.facilitator.handle_supported();
         assert_eq!(supported.body.kinds.len(), 2);
         assert!(
@@ -132,12 +132,59 @@ min_native_balance = 100000000
                 .any(|kind| kind.network.to_string() == "solana:11111111111111111111111111111111")
         );
     }
+
+    #[test]
+    fn signers_can_be_shared_across_networks_of_the_same_family() {
+        let evm_copy = r#"
+[[network]]
+id = "eip155:1"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.evm]
+confirmations = 1
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+"#;
+        let svm_copy = r#"
+[[network]]
+id = "solana:22222222222222222222222222222222"
+schemes = ["exact"]
+signers = ["svm-hot"]
+rpc = [{ url_env = "SVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.svm]
+commitment = "confirmed"
+max_compute_unit_price = 5000000
+min_native_balance = 100000000
+"#;
+        let text = format!("{CONFIG}{evm_copy}{svm_copy}");
+        let (base, env) = fixture();
+        drop(base);
+        let config = load_str(
+            &text,
+            Path::new("facilitator.toml"),
+            &env,
+            Mode { dev: true },
+        )
+        .unwrap();
+        let signers = signer::load(&config, &env).unwrap();
+        let rpc = rpc::load(&config, &env).unwrap();
+        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 4);
+    }
+
     #[test]
     fn wiring_errors_and_debug_output_redact_urls_and_keys() {
         let (config, env) = fixture();
         let signers = signer::load(&config, &env).unwrap();
         let error =
-            wiring::build(&config, signers, Vec::new(), Arc::new(MetricsObserver)).unwrap_err();
+            wiring::build(&config, &signers, Vec::new(), Arc::new(MetricsObserver)).unwrap_err();
         let rendered = format!("{error} {error:?}");
         assert!(!rendered.contains("secret-token"));
         assert!(!rendered.contains("password"));

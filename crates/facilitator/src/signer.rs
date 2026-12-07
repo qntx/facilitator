@@ -8,7 +8,7 @@ use r402::svm::signer::{LocalSigner, Signer as _};
 use zeroize::Zeroize;
 
 use crate::config::Config;
-use crate::secret::{Env, SecretError};
+use crate::secret::{Env, Secret, SecretError};
 
 /// A chain family supported by the facilitator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,13 +28,26 @@ impl fmt::Display for Family {
     }
 }
 
+/// A loaded EVM signer secret and its derived public address.
+#[derive(Debug)]
+pub struct EvmSigner {
+    secret: Secret,
+    address: String,
+}
+
+impl EvmSigner {
+    pub(crate) fn account(&self) -> Result<FacilitatorAccount, ()> {
+        FacilitatorAccount::from_hex(self.secret.as_str()).map_err(|_| ())
+    }
+}
+
 /// One loaded signer.
 #[derive(Debug)]
 pub enum Signer {
-    /// An EVM facilitator account.
-    Evm(Box<FacilitatorAccount>),
+    /// An EVM facilitator signer secret.
+    Evm(EvmSigner),
     /// A Solana local keypair signer.
-    Svm(Box<LocalSigner>),
+    Svm(std::sync::Arc<LocalSigner>),
 }
 
 impl Signer {
@@ -51,7 +64,7 @@ impl Signer {
     #[must_use]
     pub fn address(&self) -> String {
         match self {
-            Self::Evm(account) => format!("{:?}", account.address()),
+            Self::Evm(signer) => signer.address.clone(),
             Self::Svm(signer) => signer.address().to_string(),
         }
     }
@@ -85,10 +98,6 @@ impl Signers {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
-    }
-
-    pub(crate) fn into_inner(self) -> BTreeMap<String, Signer> {
-        self.inner
     }
 }
 
@@ -136,7 +145,7 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Signers, SignerError> {
                 id: id.clone(),
                 source,
             })?;
-            let signer = parse(secret.as_str(), family).map_err(|()| SignerError::Parse {
+            let signer = parse(secret, family).map_err(|()| SignerError::Parse {
                 id: id.clone(),
                 family,
             })?;
@@ -147,12 +156,16 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Signers, SignerError> {
     Ok(Signers { inner })
 }
 
-fn parse(secret: &str, family: Family) -> Result<Signer, ()> {
+fn parse(secret: Secret, family: Family) -> Result<Signer, ()> {
     match family {
-        Family::Evm => FacilitatorAccount::from_hex(secret)
-            .map(|account| Signer::Evm(Box::new(account)))
-            .map_err(|_| ()),
-        Family::Svm => parse_svm(secret).map(|signer| Signer::Svm(Box::new(signer))),
+        Family::Evm => {
+            let account = FacilitatorAccount::from_hex(secret.as_str()).map_err(|_| ())?;
+            let address = format!("{:?}", account.address());
+            Ok(Signer::Evm(EvmSigner { secret, address }))
+        }
+        Family::Svm => {
+            parse_svm(secret.as_str()).map(|signer| Signer::Svm(std::sync::Arc::new(signer)))
+        }
     }
 }
 

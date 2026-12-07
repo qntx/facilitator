@@ -10,7 +10,7 @@ use r402::core::settlement::SettlementLedger;
 use r402::facilitator::{Facilitator, FacilitatorBuilder, Observer};
 use r402::http::runtime::{SystemClock, TokioRuntime};
 use r402::ledger_sqlite::{Options, SqliteLedger};
-use r402::svm::signer::Signer as _;
+use r402::svm::signer::{LocalSigner, Signer as _};
 
 use crate::config::{Config, Family, Ledger};
 use crate::probe::{EvmProbe, NetworkProbe, SvmProbe};
@@ -23,8 +23,8 @@ pub struct Wired {
     pub facilitator: Facilitator,
     /// Settlement ledger.
     pub ledger: Arc<dyn SettlementLedger>,
-    /// Owned ledger sweep task for the SQLite backend.
-    pub sweeper: Option<tokio::task::JoinHandle<()>>,
+    /// SQLite ledger whose sweep must be owned by the lifecycle.
+    pub sqlite: Option<Arc<SqliteLedger>>,
     /// Network probes in configuration order.
     pub probes: Vec<Arc<dyn NetworkProbe>>,
 }
@@ -126,7 +126,7 @@ pub fn spawn_sweep(ledger: Arc<SqliteLedger>) -> tokio::task::JoinHandle<()> {
 /// refuses its configuration.
 pub fn build(
     config: &Config,
-    signers: Signers,
+    signers: &Signers,
     rpc: Vec<NetworkRpc>,
     observer: Arc<dyn Observer>,
 ) -> Result<Wired, WiringError> {
@@ -136,7 +136,7 @@ pub fn build(
         sleeper: Arc::new(TokioRuntime),
         spawn: Arc::new(TokioRuntime),
     };
-    let (ledger, sweeper) = build_ledger(config, Arc::<SystemClock>::clone(&clock))?;
+    let (ledger, sqlite) = build_ledger(config, Arc::<SystemClock>::clone(&clock))?;
     let max_in_flight = usize::try_from(config.settle.max_in_flight.get()).unwrap_or(usize::MAX);
     let mut builder =
         FacilitatorBuilder::new(runtime, Arc::clone(&ledger)).config(r402::facilitator::Config {
@@ -148,7 +148,6 @@ pub fn build(
             },
             max_in_flight,
         });
-    let mut signer_map = signers.into_inner();
     let mut probes: Vec<Arc<dyn NetworkProbe>> = Vec::new();
     if rpc.len() != config.network.len() {
         return Err(WiringError::RpcShape {
@@ -163,7 +162,7 @@ pub fn build(
                     network,
                     evm,
                     endpoints,
-                    &mut signer_map,
+                    signers,
                     Arc::new(TokioRuntime),
                 )?;
                 probes.push(Arc::new(
@@ -188,7 +187,7 @@ pub fn build(
                     network,
                     svm,
                     client,
-                    &mut signer_map,
+                    signers,
                     Arc::<SystemClock>::clone(&clock),
                     config.limits.svm.ata_sponsorship.enabled,
                 )?;
@@ -218,15 +217,12 @@ pub fn build(
     Ok(Wired {
         facilitator,
         ledger,
-        sweeper,
+        sqlite,
         probes,
     })
 }
 
-type LedgerParts = (
-    Arc<dyn SettlementLedger>,
-    Option<tokio::task::JoinHandle<()>>,
-);
+type LedgerParts = (Arc<dyn SettlementLedger>, Option<Arc<SqliteLedger>>);
 
 fn build_ledger(
     config: &Config,
@@ -260,7 +256,7 @@ fn build_ledger(
                 .map_err(|source| WiringError::LedgerOpen { source })?,
             );
             let trait_object: Arc<dyn SettlementLedger> = Arc::<SqliteLedger>::clone(&sqlite);
-            Ok((trait_object, Some(spawn_sweep(sqlite))))
+            Ok((trait_object, Some(sqlite)))
         }
     }
 }
@@ -270,7 +266,7 @@ fn build_evm(
     network: &crate::config::NetworkConfig,
     evm: &crate::config::EvmConfig,
     endpoints: Vec<crate::rpc::EvmRpcEndpoint>,
-    signer_map: &mut std::collections::BTreeMap<String, Signer>,
+    signer_map: &Signers,
     sleeper: Arc<dyn r402::core::time::Sleeper>,
 ) -> Result<EvmBuild, WiringError> {
     let mut parsed = Vec::with_capacity(endpoints.len());
@@ -296,14 +292,18 @@ fn build_evm(
     let mut accounts = Vec::new();
     let mut signer_addresses = Vec::new();
     for id in &network.signers {
-        let Some(Signer::Evm(account)) = signer_map.remove(id) else {
+        let Some(Signer::Evm(signer)) = signer_map.get(id) else {
             return Err(WiringError::Signer {
                 index,
                 signer: id.clone(),
             });
         };
+        let account = signer.account().map_err(|()| WiringError::Signer {
+            index,
+            signer: id.clone(),
+        })?;
         signer_addresses.push(format!("{:?}", account.address()));
-        accounts.push(*account);
+        accounts.push(account);
     }
     let fee_policy = r402::evm::submitter::FeePolicy {
         max_fee_per_gas: evm.max_fee_per_gas,
@@ -363,21 +363,21 @@ fn build_svm(
     network: &crate::config::NetworkConfig,
     svm: &crate::config::SvmConfig,
     client: Arc<r402::svm::rpc::RpcClient>,
-    signer_map: &mut std::collections::BTreeMap<String, Signer>,
+    signer_map: &Signers,
     clock: Arc<dyn r402::core::time::Clock>,
     ata_creation_sponsored: bool,
 ) -> Result<SvmBuild, WiringError> {
     let mut signers: Vec<Arc<dyn r402::svm::signer::Signer>> = Vec::new();
     let mut signer_addresses = Vec::new();
     for id in &network.signers {
-        let Some(Signer::Svm(signer)) = signer_map.remove(id) else {
+        let Some(Signer::Svm(signer)) = signer_map.get(id) else {
             return Err(WiringError::Signer {
                 index,
                 signer: id.clone(),
             });
         };
         signer_addresses.push(signer.address().to_string());
-        signers.push(Arc::new(*signer));
+        signers.push(Arc::<LocalSigner>::clone(signer));
     }
     let submitter = Arc::new(r402::svm::rpc::RpcSubmitter::new(
         Arc::<r402::svm::rpc::RpcClient>::clone(&client),
