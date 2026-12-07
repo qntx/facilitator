@@ -86,6 +86,10 @@ impl Signers {
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
     }
+
+    pub(crate) fn into_inner(self) -> BTreeMap<String, Signer> {
+        self.inner
+    }
 }
 
 /// Why signer loading failed.

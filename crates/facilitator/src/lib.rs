@@ -112,3 +112,4 @@ pub mod rpc;
 pub mod secret;
 pub mod signer;
 pub mod telemetry;
+pub mod wiring;
