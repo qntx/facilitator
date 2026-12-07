@@ -100,9 +100,41 @@ refused before typed parsing; only `auth.key`*`.sha256` digests and
 
 # Command line
 
-This stage exposes `facilitator check --config <file>`, which loads and validates
-the configuration, loads every signer once, validates every RPC endpoint secret,
-prints public signer addresses and exits nonzero on the first error.
+`facilitator check --config <file>` validates configuration, signer keys and RPC
+endpoint secrets. `check --probe` also opens the ledger and runs the ledger and
+network probes, printing one line per network. `facilitator serve --config <file>
+`--dev`` runs startup probes, binds the x402 and metrics listeners, and serves
+until SIGTERM or SIGINT. `--dev` is required for development-only settings such
+as the memory ledger.
+
+# HTTP surface
+
+r402 serves `POST /verify`, `POST /settle` and `GET /supported`. Product
+middleware applies, in order, the client-prefix limiter, bearer authentication,
+the per-key limiter, the bounded body read, payment network authorization and
+forwarding with headers unchanged. Refusals are JSON objects with one of
+`unauthorized`, `forbidden_network`, `payload_too_large`, `rate_limited` or
+`clients_full`; 401 responses carry `WWW-Authenticate: Bearer` and 429 responses
+carry `Retry-After`. `GET /healthz` always answers while the process runs and
+`GET /readyz` exposes the readiness snapshot. Every other path, including r402's
+internal `/health`, is 404 before authentication.
+
+# Readiness, metrics and lifecycle
+
+Readiness combines a ledger sentinel write/release with concurrent chain-identity
+and signer-balance probes. `/readyz` is 503 while draining, when the ledger or
+engine is not ready, or when no network is ready. Startup mismatches and
+unavailable identity probes are fatal; low signer balances are warnings. Metrics
+use the `facilitator_` Prometheus series documented in `metrics.rs` with closed
+label sets. The first termination signal drains the engine for
+`settle.shutdown_grace`, stops listeners within `server.request_timeout` and
+exits zero; a second signal forces exit one.
+
+# r402 additions this product waits for
+
+Chain identity, native balance, genesis hash, hosted discovery, testnet fixtures,
+containers, compose/systemd units, SBOM generation and soak packaging are absent
+here because they belong to r402 or a later packaging lane.
 
 ## License
 

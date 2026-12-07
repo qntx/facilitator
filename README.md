@@ -27,10 +27,12 @@ x402 facilitator endpoints on `server.listen` and the metrics on
 
 ## Configuration
 
-One TOML file. The schema, validation rules and example configurations
-land in a later handoff; until then `check` and `serve` parse and log
-their arguments. See [DESIGN.md](../../lane-work/fac1/DESIGN.md) §4 for
-the authoritative schema.
+One TOML file. `config/local-evm.toml` is a complete local EVM example;
+`config/local-svm.toml` and `config/production.toml` show the Solana and
+dual-network shapes. The typed schema, cross-field validation rules,
+secret-source rules and exact validation errors are documented in the
+crate documentation (`cargo doc -p facilitator`) and enforced by
+`facilitator check`.
 
 ## Quick links
 

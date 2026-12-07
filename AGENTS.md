@@ -38,6 +38,10 @@ also fixes any new lints.
   bodies onto the wire.
 - Every collection reachable from the network is bounded. Every network
   call has a timeout. No lock is held across `.await`.
+- Integration tests bind only 127.0.0.1 ports 18600 through 18649; PR 2
+  owns 18650 through 18699. Prefer in-memory `Router::oneshot` tests when
+  no socket is needed. `#[allow]` needs a reason and panicking/cast lint
+  allows are never permitted outside test code.
 - Protocol behaviour comes from r402. The product adds configuration,
   secrets, wiring, auth, limits, readiness, metrics, logs and lifecycle
   — nothing else. No protocol logic of its own.
