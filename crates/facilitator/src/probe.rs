@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use r402::core::BoxFuture;
 use r402::core::network::Network;
+use serde::ser::SerializeStruct as _;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -42,29 +43,25 @@ impl Check {
 }
 
 /// One signer balance probe answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignerStatus {
     /// Signer address.
     pub address: String,
-    /// Native balance when one endpoint answered it, as a decimal string.
-    #[serde(serialize_with = "serialize_option_u128")]
+    /// Native balance when one endpoint answered it.
     pub balance: Option<u128>,
-    /// Minimum required native balance, as a decimal string.
-    #[serde(serialize_with = "serialize_u128")]
+    /// Minimum required native balance.
     pub minimum: u128,
 }
 
-fn serialize_u128<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(value)
-}
-
-fn serialize_option_u128<S: Serializer>(
-    value: &Option<u128>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match value {
-        Some(value) => serializer.collect_str(value),
-        None => serializer.serialize_none(),
+impl Serialize for SignerStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let balance = self.balance.map(|value| value.to_string());
+        let minimum = self.minimum.to_string();
+        let mut state = serializer.serialize_struct("SignerStatus", 3)?;
+        state.serialize_field("address", &self.address)?;
+        state.serialize_field("balance", &balance)?;
+        state.serialize_field("minimum", &minimum)?;
+        state.end()
     }
 }
 
