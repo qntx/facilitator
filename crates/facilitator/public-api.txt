@@ -16,9 +16,7 @@ struct config::KeyId — A validated authentication key identifier.
 method config::KeyId::as_str — The identifier text.
 enum config::Ledger — Settlement ledger configuration, internally tagged by `backend`.
 struct config::Limits — Rate-limit settings.
-struct config::Mode — Execution mode and process-environment inputs to validation.
-method config::Mode::new — Builds the mode from the process environment.
-method config::Mode::without_overlays — A mode with no listen-address overlays.
+struct config::Mode — Execution mode inputs to validation.
 struct config::NetworkConfig — One configured network.
 enum config::RpcSource — One RPC endpoint secret source, externally tagged so exactly one key is present.
 struct config::Server — HTTP server settings.
@@ -38,8 +36,10 @@ function config::load_str — Loads and validates configuration from a string, u
 module config::validate — Cross-field configuration rules.
 function config::validate::validate — Validates every cross-field rule of the configuration schema.
 module rpc — Loading and validating RPC endpoint secrets.
-struct rpc::NetworkRpc — Parsed endpoints of one network in configured failover order.
-enum rpc::RpcEndpoint — One parsed RPC endpoint.
+struct rpc::EvmRpcEndpoint — One parsed EVM RPC endpoint and its secret URL.
+enum rpc::NetworkRpc — Parsed endpoints of one network.
+method rpc::NetworkRpc::endpoint_count — Number of configured endpoints represented by this value.
+method rpc::NetworkRpc::network — The network identifier.
 enum rpc::RpcLoadError — Why RPC endpoint loading failed.
 function rpc::load — Loads every RPC endpoint secret and parses it with the family-specific r402 type.
 module secret — Secret values and the file or environment sources that provide them.
@@ -49,7 +49,7 @@ struct secret::Secret — A secret string whose memory is zeroized on drop.
 method secret::Secret::as_str — The secret value for immediate parsing or use.
 enum secret::SecretError — Why a secret could not be loaded.
 enum secret::SecretSource — A source of one secret value.
-method secret::SecretSource::load — Loads the secret, resolving relative file paths against `base`.
+method secret::SecretSource::load — Loads the secret.
 struct secret::SystemEnv — The process environment.
 module signer — Loading and parsing signer keys once per configured signer id.
 enum signer::Family — A chain family supported by the facilitator.

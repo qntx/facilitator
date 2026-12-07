@@ -1,7 +1,6 @@
 //! Cross-field configuration rules.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use r402::core::limits::MAX_JSON_BYTES;
@@ -12,13 +11,12 @@ use super::{Config, ConfigError, Family, Ledger, Mode, NetworkConfig};
 ///
 /// # Errors
 /// Returns the first [`ConfigError`] whose rule is violated.
-pub fn validate(config: &Config, mode: &Mode) -> Result<(), ConfigError> {
+pub fn validate(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     validate_server_and_settle(config)?;
     validate_networks(config)?;
     validate_auth(config, mode)?;
     validate_cors(config)?;
     validate_limits(config)?;
-    validate_overlays(mode)?;
     Ok(())
 }
 
@@ -88,11 +86,7 @@ fn validate_network_shape(index: usize, network: &NetworkConfig) -> Result<(), C
     if network.rpc.is_empty() {
         return Err(ConfigError::EmptyRpc { index });
     }
-    validate_family_table(index, network)?;
-    if network.id.namespace() == "solana" && network.rpc.len() != 1 {
-        return Err(ConfigError::SolanaRpcCount { index });
-    }
-    if let Some(Family::Evm(evm)) = &network.family
+    if let Family::Evm(evm) = &network.family
         && network.id.namespace() == "eip155"
     {
         if evm.max_fee_per_gas == 0 {
@@ -106,24 +100,6 @@ fn validate_network_shape(index: usize, network: &NetworkConfig) -> Result<(), C
         }
     }
     Ok(())
-}
-
-fn validate_family_table(index: usize, network: &NetworkConfig) -> Result<(), ConfigError> {
-    let namespace = network.id.namespace();
-    if !matches!(namespace, "eip155" | "solana") {
-        return Err(ConfigError::UnsupportedNamespace { index });
-    }
-    let (has_evm, has_svm) = network.table_presence();
-    if has_evm && has_svm {
-        return Err(ConfigError::ConflictingFamilyTables { index });
-    }
-    match namespace {
-        "eip155" if has_svm => Err(ConfigError::WrongFamilyTable { index }),
-        "solana" if has_evm => Err(ConfigError::WrongFamilyTable { index }),
-        "eip155" if !has_evm => Err(ConfigError::MissingFamilyTable { index }),
-        "solana" if !has_svm => Err(ConfigError::MissingFamilyTable { index }),
-        _ => Ok(()),
-    }
 }
 
 fn validate_signer_use(config: &Config) -> Result<(), ConfigError> {
@@ -148,9 +124,11 @@ fn validate_signer_use(config: &Config) -> Result<(), ConfigError> {
                 });
             }
             referenced.insert(signer.clone());
-            let namespace = network.id.namespace();
-            if matches!(namespace, "eip155" | "solana")
-                && let Some(previous) = families.insert(signer.as_str(), namespace)
+            let namespace = match network.family {
+                Family::Evm(_) => "eip155",
+                Family::Svm(_) => "solana",
+            };
+            if let Some(previous) = families.insert(signer.as_str(), namespace)
                 && previous != namespace
             {
                 return Err(ConfigError::MixedSignerFamily { id: signer.clone() });
@@ -172,9 +150,8 @@ fn validate_rpc_budget(
 ) -> Result<(), ConfigError> {
     let calls = network.rpc_timeout.checked_mul(3);
     let budget = match &network.family {
-        Some(Family::Evm(_)) => calls.and_then(|call| call.checked_add(Duration::from_secs(2))),
-        Some(Family::Svm(_)) => calls,
-        None => return Ok(()),
+        Family::Evm(_) => calls.and_then(|call| call.checked_add(Duration::from_secs(2))),
+        Family::Svm(_) => calls,
     };
     if budget.is_none_or(|budget| config.settle.timeout <= budget) {
         return Err(ConfigError::RpcBudget { index });
@@ -182,7 +159,7 @@ fn validate_rpc_budget(
     Ok(())
 }
 
-fn validate_auth(config: &Config, mode: &Mode) -> Result<(), ConfigError> {
+fn validate_auth(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     if matches!(config.ledger, Ledger::Memory { .. }) && !mode.dev {
         return Err(ConfigError::MemoryLedgerRequiresDev);
     }
@@ -262,26 +239,6 @@ const fn validate_limits(config: &Config) -> Result<(), ConfigError> {
     }
     if config.limits.ip_prefix_v6 > 128 {
         return Err(ConfigError::Ipv6Prefix);
-    }
-    Ok(())
-}
-
-fn validate_overlays(mode: &Mode) -> Result<(), ConfigError> {
-    if mode
-        .listen_overlay()
-        .is_some_and(|text| text.parse::<SocketAddr>().is_err())
-    {
-        return Err(ConfigError::EnvOverlay {
-            variable: "FACILITATOR_LISTEN",
-        });
-    }
-    if mode
-        .metrics_listen_overlay()
-        .is_some_and(|text| text.parse::<SocketAddr>().is_err())
-    {
-        return Err(ConfigError::EnvOverlay {
-            variable: "FACILITATOR_METRICS_LISTEN",
-        });
     }
     Ok(())
 }

@@ -56,17 +56,14 @@ mod tests {
         let file = temp.path().join("secret");
         write_file(&file, "file-value\r\n", 0o600);
         assert_eq!(
-            source_file(file.clone())
-                .load(&env, Path::new(""))
-                .unwrap()
-                .as_str(),
+            source_file(file.clone()).load(&env).unwrap().as_str(),
             "file-value"
         );
         assert_eq!(
             SecretSource::Env {
                 var: "SECRET_VALUE".to_owned()
             }
-            .load(&env, Path::new(""))
+            .load(&env)
             .unwrap()
             .as_str(),
             "value"
@@ -74,30 +71,26 @@ mod tests {
 
         assert!(matches!(
             source_file(temp.path().join("missing"))
-                .load(&env, Path::new(""))
+                .load(&env)
                 .unwrap_err(),
             SecretError::FileMissing { .. }
         ));
         assert!(matches!(
             source_file(temp.path().to_path_buf())
-                .load(&env, Path::new(""))
+                .load(&env)
                 .unwrap_err(),
             SecretError::FileNotRegular { .. }
         ));
         for mode in [0o640, 0o604] {
             write_file(&file, "file-value", mode);
             assert!(matches!(
-                source_file(file.clone())
-                    .load(&env, Path::new(""))
-                    .unwrap_err(),
+                source_file(file.clone()).load(&env).unwrap_err(),
                 SecretError::FilePermissions { .. }
             ));
         }
         write_file(&file, "file-value", 0o000);
         assert!(matches!(
-            source_file(file.clone())
-                .load(&env, Path::new(""))
-                .unwrap_err(),
+            source_file(file.clone()).load(&env).unwrap_err(),
             SecretError::FileUnreadable { .. }
         ));
         write_file(&file, "file-value", 0o600);
@@ -106,7 +99,7 @@ mod tests {
             SecretSource::Env {
                 var: "MISSING".to_owned()
             }
-            .load(&env, Path::new(""))
+            .load(&env)
             .unwrap_err(),
             SecretError::EnvMissing { .. }
         ));
@@ -114,7 +107,7 @@ mod tests {
             SecretSource::Env {
                 var: "EMPTY".to_owned()
             }
-            .load(&FakeEnv::new().with("EMPTY", "\n"), Path::new(""))
+            .load(&FakeEnv::new().with("EMPTY", "\n"))
             .unwrap_err(),
             SecretError::EnvEmpty { .. }
         ));
@@ -214,7 +207,7 @@ min_native_balance = 100000000
             CONFIG,
             &temp.path().join("facilitator.toml"),
             &env,
-            &Mode::without_overlays(false),
+            Mode { dev: false },
         )
         .unwrap();
         (temp, config)
@@ -277,7 +270,7 @@ min_native_balance = 100000000
         let secret = SecretSource::Env {
             var: "EVM_RPC".to_owned(),
         }
-        .load(&env, Path::new(""))
+        .load(&env)
         .unwrap();
 
         let signer_error = SignerError::Parse {

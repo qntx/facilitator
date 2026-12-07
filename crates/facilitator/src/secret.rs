@@ -65,7 +65,7 @@ impl SecretSource {
         }
     }
 
-    /// Loads the secret, resolving relative file paths against `base`.
+    /// Loads the secret.
     ///
     /// Files must be regular files after following symlinks, readable and have no
     /// group or other permission bits on Unix. Non-Unix file sources are refused.
@@ -74,9 +74,9 @@ impl SecretSource {
     ///
     /// # Errors
     /// Returns a typed [`SecretError`] naming the file or variable, never the value.
-    pub fn load(&self, env: &dyn Env, base: &Path) -> Result<Secret, SecretError> {
+    pub fn load(&self, env: &dyn Env) -> Result<Secret, SecretError> {
         match self {
-            Self::File { path } => load_file(&resolve_path_clone(path, base)),
+            Self::File { path } => load_file(path),
             Self::Env { var } => load_env(env, var),
         }
     }
@@ -85,14 +85,6 @@ impl SecretSource {
 fn resolve_path(path: &mut PathBuf, base: &Path) {
     if path.is_relative() {
         *path = base.join(&path);
-    }
-}
-
-fn resolve_path_clone(path: &Path, base: &Path) -> PathBuf {
-    if path.is_relative() {
-        base.join(path)
-    } else {
-        path.to_path_buf()
     }
 }
 
@@ -175,10 +167,18 @@ fn load_file_unix(path: &Path) -> Result<Secret, SecretError> {
             mode,
         });
     }
-    let raw = std::fs::read_to_string(path).map_err(|_| SecretError::FileUnreadable {
+    let mut file = std::fs::File::open(path).map_err(|_| SecretError::FileUnreadable {
         path: path.to_path_buf(),
     })?;
-    Ok(trim_secret(raw))
+    let capacity = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
+    let mut raw = Zeroizing::new(Vec::with_capacity(capacity));
+    std::io::Read::read_to_end(&mut file, &mut raw).map_err(|_| SecretError::FileUnreadable {
+        path: path.to_path_buf(),
+    })?;
+    let text = std::str::from_utf8(&raw).map_err(|_| SecretError::FileUnreadable {
+        path: path.to_path_buf(),
+    })?;
+    Ok(trim_secret(text.to_owned()))
 }
 
 #[cfg(not(unix))]

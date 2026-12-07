@@ -93,10 +93,10 @@ min_native_balance = "10000000000000000"
     }
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
-        parse_mode(text, &Mode::without_overlays(false))
+        parse_mode(text, Mode { dev: false })
     }
 
-    fn parse_mode(text: &str, mode: &Mode) -> Result<Config, ConfigError> {
+    fn parse_mode(text: &str, mode: Mode) -> Result<Config, ConfigError> {
         let env = FakeEnv(HashMap::new());
         load_str(text, Path::new("facilitator.toml"), &env, mode)
     }
@@ -109,6 +109,15 @@ min_native_balance = "10000000000000000"
         parse(text).unwrap_err()
     }
 
+    fn refuse_parse(text: &str, needle: &str) {
+        let error = refuse(text);
+        assert!(matches!(error, ConfigError::Parse { .. }));
+        assert!(
+            error.to_string().contains(needle),
+            "error missing {needle}: {error}"
+        );
+    }
+
     fn memory_ledger(text: &str) -> String {
         text.replace(
             "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
@@ -118,42 +127,52 @@ min_native_balance = "10000000000000000"
 
     #[test]
     fn c1_max_body_bytes_bound() {
-        accept(BASELINE);
+        let boundary = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262144");
+        accept(&boundary);
         let text = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262145");
         assert!(matches!(refuse(&text), ConfigError::MaxBodyBytes));
     }
 
     #[test]
     fn c2_request_timeout_exceeds_settle_timeout() {
-        accept(BASELINE);
+        let boundary =
+            BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"20001ms\"");
+        accept(&boundary);
         let text = BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"20s\"");
         assert!(matches!(refuse(&text), ConfigError::RequestTimeout));
     }
 
     #[test]
     fn c3_sqlite_busy_timeout_fits_settle_timeout() {
-        accept(BASELINE);
+        let boundary = BASELINE.replace("busy_timeout = \"2s\"", "busy_timeout = \"19999ms\"");
+        accept(&boundary);
         let text = BASELINE.replace("busy_timeout = \"2s\"", "busy_timeout = \"20s\"");
         assert!(matches!(refuse(&text), ConfigError::SettleBusyTimeout));
     }
 
     #[test]
     fn c4_rpc_budget_fits_settle_timeout() {
-        accept(BASELINE);
-        let text = BASELINE.replace("rpc_timeout = \"5s\"", "rpc_timeout = \"6s\"");
-        assert!(matches!(refuse(&text), ConfigError::RpcBudget { index: 0 }));
+        let timeout = BASELINE.replace("rpc_timeout = \"5s\"", "rpc_timeout = \"6s\"");
+        let boundary = timeout.replacen("timeout = \"20s\"", "timeout = \"20001ms\"", 1);
+        accept(&boundary);
+        assert!(matches!(
+            refuse(&timeout),
+            ConfigError::RpcBudget { index: 0 }
+        ));
     }
 
     #[test]
     fn c5_backoff_ordering() {
-        accept(BASELINE);
-        let text = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"400ms\"");
+        let boundary = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"500ms\"");
+        accept(&boundary);
+        let text = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"20s\"");
         assert!(matches!(refuse(&text), ConfigError::BackoffOrder));
     }
 
     #[test]
     fn c6_shutdown_grace_covers_settlement() {
-        accept(BASELINE);
+        let boundary = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"20s\"");
+        accept(&boundary);
         let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"19s\"");
         assert!(matches!(refuse(&text), ConfigError::ShutdownGrace));
     }
@@ -161,7 +180,7 @@ min_native_balance = "10000000000000000"
     #[test]
     fn c7_memory_ledger_requires_dev() {
         let text = memory_ledger(BASELINE);
-        assert!(parse_mode(&text, &Mode::without_overlays(true)).is_ok());
+        assert!(parse_mode(&text, Mode { dev: true }).is_ok());
         assert!(matches!(
             refuse(&text),
             ConfigError::MemoryLedgerRequiresDev
@@ -176,7 +195,7 @@ min_native_balance = "10000000000000000"
         );
         accept(&anonymous);
         let dev = BASELINE.replace("required = true", "required = false");
-        assert!(parse_mode(&dev, &Mode::without_overlays(true)).is_ok());
+        assert!(parse_mode(&dev, Mode { dev: true }).is_ok());
         assert!(matches!(
             refuse(&dev),
             ConfigError::AuthDisabledRequiresDevOrAnonymous
@@ -339,48 +358,39 @@ min_native_balance = "10000000000000000"
                 "{ url_env = \"SVM_RPC\" }, { url_env = \"SVM_RPC_TWO\" }"
             )
         );
-        assert!(matches!(
-            refuse(&text),
-            ConfigError::SolanaRpcCount { index: 1 }
-        ));
+        refuse_parse(&text, "solana network rpc must contain exactly one entry");
     }
 
     #[test]
     fn c17_namespace_and_family_table_correspond() {
         accept(BASELINE);
         let unsupported = BASELINE.replace("id = \"eip155:31337\"", "id = \"cosmos:31337\"");
-        assert!(matches!(
-            refuse(&unsupported),
-            ConfigError::UnsupportedNamespace { index: 0 }
-        ));
+        refuse_parse(&unsupported, "unsupported namespace");
         let missing = BASELINE.replace(
         "\n[network.evm]\nconfirmations = 1\nlegacy = false\nmax_fee_per_gas = \"100000000000\"\nmax_priority_fee_per_gas = \"2000000000\"\ngas_cap = 2000000\nmin_native_balance = \"10000000000000000\"\n",
         "",
     );
-        assert!(matches!(
-            refuse(&missing),
-            ConfigError::MissingFamilyTable { index: 0 }
-        ));
+        refuse_parse(&missing, "missing its required family table");
         let wrong = BASELINE.replace(
         "[network.evm]\nconfirmations = 1\nlegacy = false\nmax_fee_per_gas = \"100000000000\"\nmax_priority_fee_per_gas = \"2000000000\"\ngas_cap = 2000000\nmin_native_balance = \"10000000000000000\"",
         "[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000",
     );
-        assert!(matches!(
-            refuse(&wrong),
-            ConfigError::WrongFamilyTable { index: 0 }
-        ));
+        refuse_parse(&wrong, "family table does not match");
         let both = format!(
             "{BASELINE}\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
         );
-        assert!(matches!(
-            refuse(&both),
-            ConfigError::ConflictingFamilyTables { index: 0 }
-        ));
+        refuse_parse(&both, "both evm and svm family tables");
     }
 
     #[test]
     fn c18_evm_fee_and_gas_bounds() {
-        accept(BASELINE);
+        let priority_boundary = BASELINE.replace(
+            "max_priority_fee_per_gas = \"2000000000\"",
+            "max_priority_fee_per_gas = \"100000000000\"",
+        );
+        accept(&priority_boundary);
+        let gas_boundary = BASELINE.replace("gas_cap = 2000000", "gas_cap = 21000");
+        accept(&gas_boundary);
         let zero = BASELINE.replace(
             "max_fee_per_gas = \"100000000000\"",
             "max_fee_per_gas = \"0\"",
@@ -422,7 +432,8 @@ min_native_balance = "10000000000000000"
 
     #[test]
     fn c20_ip_prefix_bounds() {
-        accept(BASELINE);
+        let boundary = BASELINE.replace("ip_prefix_v6 = 64", "ip_prefix_v6 = 128");
+        accept(&boundary);
         let v4 = BASELINE.replace("ip_prefix_v4 = 32", "ip_prefix_v4 = 33");
         assert!(matches!(refuse(&v4), ConfigError::Ipv4Prefix));
         let v6 = BASELINE.replace("ip_prefix_v6 = 64", "ip_prefix_v6 = 129");
@@ -438,23 +449,30 @@ min_native_balance = "10000000000000000"
             "127.0.0.1:9998".to_owned(),
         );
         let env = FakeEnv(values);
-        let mode = Mode::new(false, &env);
-        let parsed = load_str(BASELINE, Path::new("facilitator.toml"), &env, &mode).unwrap();
+        let mode = Mode { dev: false };
+        let parsed = load_str(BASELINE, Path::new("facilitator.toml"), &env, mode).unwrap();
         assert_eq!(parsed.server.listen.port(), 9999);
         assert_eq!(parsed.server.metrics_listen.port(), 9998);
 
         let mut bad_values = HashMap::new();
         bad_values.insert("FACILITATOR_LISTEN".to_owned(), "not-an-address".to_owned());
         let bad_env = FakeEnv(bad_values);
-        let bad_mode = Mode::new(false, &bad_env);
+        let bad_mode = Mode { dev: false };
         let error =
-            load_str(BASELINE, Path::new("facilitator.toml"), &bad_env, &bad_mode).unwrap_err();
+            load_str(BASELINE, Path::new("facilitator.toml"), &bad_env, bad_mode).unwrap_err();
         assert!(matches!(
             error,
             ConfigError::EnvOverlay {
                 variable: "FACILITATOR_LISTEN"
             }
         ));
+    }
+
+    #[test]
+    fn svm_limits_default_to_disabled() {
+        let text = BASELINE.replace("\n[limits.svm.ata_sponsorship]\nenabled = false\n", "");
+        let parsed = parse(&text).unwrap();
+        assert!(!parsed.limits.svm.ata_sponsorship.enabled);
     }
 
     #[test]

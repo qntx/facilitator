@@ -22,7 +22,7 @@ mod tests {
             text,
             std::path::Path::new("facilitator.toml"),
             &env,
-            &Mode::without_overlays(false),
+            Mode { dev: false },
         )
         .map(|_| ())
     }

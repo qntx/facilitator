@@ -17,43 +17,11 @@ use serde::{Deserialize, Deserializer};
 
 use crate::secret::{Env, SecretSource};
 
-/// Execution mode and process-environment inputs to validation.
-#[derive(Clone, Debug, Default)]
+/// Execution mode inputs to validation.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Mode {
     /// Whether development-only settings are allowed.
     pub dev: bool,
-    listen_overlay: Option<String>,
-    metrics_listen_overlay: Option<String>,
-}
-
-impl Mode {
-    /// Builds the mode from the process environment.
-    #[must_use]
-    pub fn new(dev: bool, env: &dyn Env) -> Self {
-        Self {
-            dev,
-            listen_overlay: env.var("FACILITATOR_LISTEN"),
-            metrics_listen_overlay: env.var("FACILITATOR_METRICS_LISTEN"),
-        }
-    }
-
-    /// A mode with no listen-address overlays.
-    #[must_use]
-    pub const fn without_overlays(dev: bool) -> Self {
-        Self {
-            dev,
-            listen_overlay: None,
-            metrics_listen_overlay: None,
-        }
-    }
-
-    pub(crate) fn listen_overlay(&self) -> Option<&str> {
-        self.listen_overlay.as_deref()
-    }
-
-    pub(crate) fn metrics_listen_overlay(&self) -> Option<&str> {
-        self.metrics_listen_overlay.as_deref()
-    }
 }
 
 /// The full configuration document.
@@ -272,19 +240,21 @@ pub struct Limits {
     #[serde(default)]
     pub trusted_proxy_hops: u32,
     /// Solana-specific limits.
+    #[serde(default)]
     pub svm: SvmLimits,
 }
 
 /// Solana-specific limits.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SvmLimits {
     /// Associated-token-account sponsorship policy.
+    #[serde(default)]
     pub ata_sponsorship: AtaSponsorship,
 }
 
 /// Associated-token-account sponsorship policy.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AtaSponsorship {
     /// Whether recipient ATA creation is sponsor-funded.
@@ -331,16 +301,8 @@ pub struct NetworkConfig {
     pub rpc: Vec<RpcSource>,
     /// Per-RPC-call timeout.
     pub rpc_timeout: Duration,
-    /// Family configuration when exactly one family table is present.
-    pub family: Option<Family>,
-    evm_table: bool,
-    svm_table: bool,
-}
-
-impl NetworkConfig {
-    pub(crate) const fn table_presence(&self) -> (bool, bool) {
-        (self.evm_table, self.svm_table)
-    }
+    /// Family configuration matching the network namespace.
+    pub family: Family,
 }
 
 /// Family-specific network configuration.
@@ -367,26 +329,52 @@ struct RawNetwork {
     svm: Option<SvmConfig>,
 }
 
-impl From<RawNetwork> for NetworkConfig {
-    fn from(raw: RawNetwork) -> Self {
-        let evm_table = raw.evm.is_some();
-        let svm_table = raw.svm.is_some();
-        let family = match (raw.evm, raw.svm) {
-            (Some(evm), None) => Some(Family::Evm(evm)),
-            (None, Some(svm)) => Some(Family::Svm(svm)),
-            _ => None,
+impl TryFrom<RawNetwork> for NetworkConfig {
+    type Error = NetworkShapeError;
+
+    fn try_from(raw: RawNetwork) -> Result<Self, Self::Error> {
+        let namespace = raw.id.namespace();
+        if !matches!(namespace, "eip155" | "solana") {
+            return Err(NetworkShapeError::UnsupportedNamespace);
+        }
+        if raw.id.namespace() == "solana" && raw.rpc.len() != 1 {
+            return Err(NetworkShapeError::SolanaRpcCount);
+        }
+        let family = match (namespace, raw.evm, raw.svm) {
+            (_, Some(_), Some(_)) => return Err(NetworkShapeError::ConflictingFamilyTables),
+            ("eip155", None, Some(_)) | ("solana", Some(_), None) => {
+                return Err(NetworkShapeError::WrongFamilyTable);
+            }
+            ("eip155" | "solana", None, None) => {
+                return Err(NetworkShapeError::MissingFamilyTable);
+            }
+            ("eip155", Some(evm), None) => Family::Evm(evm),
+            ("solana", None, Some(svm)) => Family::Svm(svm),
+            _ => return Err(NetworkShapeError::WrongFamilyTable),
         };
-        Self {
+        Ok(Self {
             id: raw.id,
             schemes: raw.schemes,
             signers: raw.signers,
             rpc: raw.rpc,
             rpc_timeout: raw.rpc_timeout,
             family,
-            evm_table,
-            svm_table,
-        }
+        })
     }
+}
+
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+enum NetworkShapeError {
+    #[error("network uses an unsupported namespace")]
+    UnsupportedNamespace,
+    #[error("solana network rpc must contain exactly one entry")]
+    SolanaRpcCount,
+    #[error("network is missing its required family table")]
+    MissingFamilyTable,
+    #[error("network has both evm and svm family tables")]
+    ConflictingFamilyTables,
+    #[error("network family table does not match its namespace")]
+    WrongFamilyTable,
 }
 
 /// EVM network configuration.
@@ -617,36 +605,6 @@ pub enum ConfigError {
         /// Network array index.
         index: usize,
     },
-    /// Solana supports exactly one RPC endpoint.
-    #[error("network[{index}].rpc must contain exactly one entry for solana")]
-    SolanaRpcCount {
-        /// Network array index.
-        index: usize,
-    },
-    /// The CAIP-2 namespace is unsupported.
-    #[error("network[{index}].id uses an unsupported namespace")]
-    UnsupportedNamespace {
-        /// Network array index.
-        index: usize,
-    },
-    /// The required family table is absent.
-    #[error("network[{index}] is missing its required family table")]
-    MissingFamilyTable {
-        /// Network array index.
-        index: usize,
-    },
-    /// Both family tables are present.
-    #[error("network[{index}] has both evm and svm family tables")]
-    ConflictingFamilyTables {
-        /// Network array index.
-        index: usize,
-    },
-    /// The family table does not match the namespace.
-    #[error("network[{index}] family table does not match its namespace")]
-    WrongFamilyTable {
-        /// Network array index.
-        index: usize,
-    },
     /// EVM maximum fee must be nonzero.
     #[error("network[{index}].evm.max_fee_per_gas must be greater than zero")]
     EvmZeroMaxFee {
@@ -689,7 +647,7 @@ pub enum ConfigError {
 ///
 /// # Errors
 /// Returns [`ConfigError`] for I/O, TOML, literal-secret or validation failures.
-pub fn load(path: &Path, env: &dyn Env, mode: &Mode) -> Result<Config, ConfigError> {
+pub fn load(path: &Path, env: &dyn Env, mode: Mode) -> Result<Config, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_path_buf(),
         source,
@@ -701,12 +659,7 @@ pub fn load(path: &Path, env: &dyn Env, mode: &Mode) -> Result<Config, ConfigErr
 ///
 /// # Errors
 /// Returns [`ConfigError`] for TOML, literal-secret or validation failures.
-pub fn load_str(
-    text: &str,
-    path: &Path,
-    _env: &dyn Env,
-    mode: &Mode,
-) -> Result<Config, ConfigError> {
+pub fn load_str(text: &str, path: &Path, env: &dyn Env, mode: Mode) -> Result<Config, ConfigError> {
     let raw: toml::Value = toml::from_str(text).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source: Box::new(source),
@@ -717,7 +670,7 @@ pub fn load_str(
         source: Box::new(source),
     })?;
     validate::validate(&config, mode)?;
-    apply_overlays(&mut config, mode);
+    apply_overlays(&mut config, env)?;
     let base = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -734,17 +687,21 @@ pub fn load_str(
     Ok(config)
 }
 
-fn apply_overlays(config: &mut Config, mode: &Mode) {
-    if let Some(address) = mode
-        .listen_overlay()
-        .and_then(|text| text.parse::<SocketAddr>().ok())
-    {
+fn apply_overlays(config: &mut Config, env: &dyn Env) -> Result<(), ConfigError> {
+    if let Some(address) = overlay(env, "FACILITATOR_LISTEN")? {
         config.server.listen = address;
     }
-    if let Some(address) = mode
-        .metrics_listen_overlay()
-        .and_then(|text| text.parse::<SocketAddr>().ok())
-    {
+    if let Some(address) = overlay(env, "FACILITATOR_METRICS_LISTEN")? {
         config.server.metrics_listen = address;
     }
+    Ok(())
+}
+
+fn overlay(env: &dyn Env, variable: &'static str) -> Result<Option<SocketAddr>, ConfigError> {
+    env.var(variable)
+        .map(|text| {
+            text.parse::<SocketAddr>()
+                .map_err(|_| ConfigError::EnvOverlay { variable })
+        })
+        .transpose()
 }

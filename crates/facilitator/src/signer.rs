@@ -99,18 +99,6 @@ pub enum SignerError {
         /// Secret loading error.
         source: SecretError,
     },
-    /// Configuration references the signer from both supported families.
-    #[error("signer {id} is referenced by networks of two families")]
-    MixedFamily {
-        /// Signer id.
-        id: String,
-    },
-    /// The signer is not referenced by a supported network family.
-    #[error("signer {id} has no supported network family")]
-    UnknownFamily {
-        /// Signer id.
-        id: String,
-    },
     /// The key bytes do not parse for the required family.
     #[error("signer {id} key does not parse for {family}")]
     Parse {
@@ -127,45 +115,32 @@ pub enum SignerError {
 /// Returns [`SignerError`] when a secret cannot be loaded, family usage is
 /// inconsistent, or key material does not parse. Error text never contains a key.
 pub fn load(config: &Config, env: &dyn Env) -> Result<Signers, SignerError> {
-    let families = signer_families(config)?;
     let mut inner = BTreeMap::new();
-    for (id, source) in &config.signer {
-        let Some(&family) = families.get(id.as_str()) else {
-            return Err(SignerError::UnknownFamily { id: id.clone() });
+    for network in &config.network {
+        let family = match network.family {
+            crate::config::Family::Evm(_) => Family::Evm,
+            crate::config::Family::Svm(_) => Family::Svm,
         };
-        let secret = source
-            .load(env, std::path::Path::new(""))
-            .map_err(|source| SignerError::Secret {
+        for id in &network.signers {
+            if inner.contains_key(id) {
+                continue;
+            }
+            let Some(source) = config.signer.get(id) else {
+                continue;
+            };
+            let secret = source.load(env).map_err(|source| SignerError::Secret {
                 id: id.clone(),
                 source,
             })?;
-        let signer = parse(secret.as_str(), family).map_err(|()| SignerError::Parse {
-            id: id.clone(),
-            family,
-        })?;
-        tracing::info!(signer = %id, family = %family, address = %signer.address(), "signer loaded");
-        inner.insert(id.clone(), signer);
-    }
-    Ok(Signers { inner })
-}
-
-fn signer_families(config: &Config) -> Result<BTreeMap<&str, Family>, SignerError> {
-    let mut families = BTreeMap::new();
-    for network in &config.network {
-        let family = match network.id.namespace() {
-            "eip155" => Family::Evm,
-            "solana" => Family::Svm,
-            _ => continue,
-        };
-        for id in &network.signers {
-            if let Some(previous) = families.insert(id.as_str(), family)
-                && previous != family
-            {
-                return Err(SignerError::MixedFamily { id: id.clone() });
-            }
+            let signer = parse(secret.as_str(), family).map_err(|()| SignerError::Parse {
+                id: id.clone(),
+                family,
+            })?;
+            tracing::info!(signer = %id, family = %family, address = %signer.address(), "signer loaded");
+            inner.insert(id.clone(), signer);
         }
     }
-    Ok(families)
+    Ok(Signers { inner })
 }
 
 fn parse(secret: &str, family: Family) -> Result<Signer, ()> {

@@ -59,8 +59,8 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
 
 fn check(path: &std::path::Path) -> Result<(), CliError> {
     let env = SystemEnv;
-    let mode = Mode::new(false, &env);
-    let config = config::load(path, &env, &mode)?;
+    let mode = Mode { dev: false };
+    let config = config::load(path, &env, mode)?;
     let signers = signer::load(&config, &env)?;
     let rpc = rpc::load(&config, &env)?;
 
@@ -79,8 +79,8 @@ fn check(path: &std::path::Path) -> Result<(), CliError> {
         writeln!(
             out,
             "network {}: rpc endpoints loaded={}",
-            network.network,
-            network.endpoints.len()
+            network.network(),
+            network.endpoint_count()
         )?;
     }
     writeln!(out, "check: ok")?;
