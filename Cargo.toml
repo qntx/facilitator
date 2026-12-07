@@ -40,8 +40,8 @@ hex                         = { version = "0.4.3" }
 bs58                        = { version = "0.5.1" }
 url                         = { version = "2.5.9" }
 # Default features stay off: HTTP/2 feature unification breaks r402 Solana RPC against plaintext HTTP/1.1 validators.
-reqwest                     = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-thiserror                   = { version = "2.0.21", default-features = false, features = ["std"] }
+reqwest   = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 
 # dev-only
 tempfile       = { version = "3.27.0" }
