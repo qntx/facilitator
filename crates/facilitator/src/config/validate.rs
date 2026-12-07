@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+const SVM_MAX_RETRY_BACKOFF: Duration = Duration::from_millis(747);
+
 use r402::core::limits::MAX_JSON_BYTES;
 
 use super::{Config, ConfigError, Family, Ledger, Mode, NetworkConfig};
@@ -151,7 +153,7 @@ fn validate_rpc_budget(
     let calls = network.rpc_timeout.checked_mul(3);
     let budget = match &network.family {
         Family::Evm(_) => calls.and_then(|call| call.checked_add(Duration::from_secs(2))),
-        Family::Svm(_) => calls,
+        Family::Svm(_) => calls.and_then(|call| call.checked_add(SVM_MAX_RETRY_BACKOFF)),
     };
     if budget.is_none_or(|budget| config.settle.timeout <= budget) {
         return Err(ConfigError::RpcBudget { index });
