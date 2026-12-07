@@ -12,7 +12,7 @@ backoff_initial = "500ms"
 backoff_max     = "4s"
 max_in_flight   = 256
 # Drain budget after the first stop signal; must exceed the network RPC call budget.
-shutdown_grace  = "25s"
+shutdown_grace = "25s"
 
 [ledger]
 backend      = "sqlite"
