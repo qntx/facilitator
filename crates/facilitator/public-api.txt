@@ -35,6 +35,22 @@ function config::load — Loads and validates configuration from `path`.
 function config::load_str — Loads and validates configuration from a string, using `path` for diagnostics and base paths.
 module config::validate — Cross-field configuration rules.
 function config::validate::validate — Validates every cross-field rule of the configuration schema.
+module http — Product HTTP routing, authentication, limits, CORS and request telemetry.
+struct http::HttpKey — Authentication and rate-limit settings of one key.
+struct http::HttpSettings — Product HTTP settings independent of configuration loading.
+struct http::ReadyHandle — Live readiness inputs shared by the lifecycle and `/readyz`.
+method http::ReadyHandle::draining — Whether the process is draining.
+method http::ReadyHandle::new — Creates a readiness handle.
+method http::ReadyHandle::set_draining — Marks the process as draining or accepting.
+method http::ReadyHandle::snapshot — The latest readiness snapshot.
+function http::router — Builds the product HTTP router.
+module lifecycle — Serving lifecycle, graceful shutdown and signal handling.
+enum lifecycle::Exit — How the lifecycle ended.
+struct lifecycle::RuntimeParts — Inputs assembled by `serve` construction.
+struct lifecycle::ServePlan — Everything needed to run both HTTP listeners to shutdown.
+enum lifecycle::Signal — A process termination signal.
+function lifecycle::run — Runs two axum listeners and the engine shutdown state machine.
+function lifecycle::signals — Starts SIGTERM/SIGINT forwarding.
 module metrics — Prometheus metrics, closed label mappings and the engine observer.
 constant metrics::FAULTS_TOTAL — Engine operation faults.
 constant metrics::LEDGER_ERRORS_TOTAL — Ledger probe and sweep errors.
@@ -109,6 +125,7 @@ enum secret::SecretSource — A source of one secret value.
 method secret::SecretSource::load — Loads the secret.
 struct secret::SystemEnv — The process environment.
 module signer — Loading and parsing signer keys once per configured signer id.
+struct signer::EvmSigner — A loaded EVM signer secret and its derived public address.
 enum signer::Family — A chain family supported by the facilitator.
 enum signer::Signer — One loaded signer.
 method signer::Signer::address — The public signer address. This never includes key material.
