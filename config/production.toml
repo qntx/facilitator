@@ -1,0 +1,133 @@
+# Production-shaped example: one EVM network, one Solana network, durable
+# SQLite state, file secrets, required authentication and no CORS middleware.
+
+[server]
+# x402 HTTP API bind address; FACILITATOR_LISTEN overrides it.
+listen = "127.0.0.1:8402"
+# Prometheus metrics bind address; FACILITATOR_METRICS_LISTEN overrides it.
+metrics_listen = "127.0.0.1:9402"
+# Maximum x402 request body size, bounded above by r402's JSON decoder limit.
+max_body_bytes = 65536
+# End-to-end HTTP request timeout; must exceed the settlement timeout.
+request_timeout = "30s"
+
+[settle]
+# Total settlement budget; verification uses this same budget.
+timeout = "20s"
+# First delay between chain observations.
+backoff_initial = "500ms"
+# Maximum delay between chain observations.
+backoff_max = "4s"
+# Maximum simultaneous settlements and SQLite queue bound.
+max_in_flight = 256
+# Time allowed for pending settlements to drain after the first stop signal.
+shutdown_grace = "25s"
+
+[ledger]
+# Durable production ledger backend.
+backend = "sqlite"
+# SQLite database path; keep it on persistent local storage.
+path = "/var/lib/facilitator/ledger.db"
+# Maximum number of live idempotency keys retained by the ledger.
+capacity = 100000
+# SQLite lock wait; must be shorter than the settlement timeout.
+busy_timeout = "2s"
+
+[auth]
+# Require a bearer token for x402 API operations.
+required = true
+# Anonymous requests stay disabled whenever authentication is required.
+allow_anonymous = false
+
+[[auth.key]]
+# Stable operator-defined key id used only in logs and metric labels.
+id = "seller-base"
+# SHA-256 digest of the bearer token, as 64 lowercase hex characters.
+sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+# This key may use only the Base network.
+networks = ["eip155:8453"]
+# Per-key sustained request allowance in requests per minute.
+rate = 600
+# Whether this credential is active.
+enabled = true
+
+[[auth.key]]
+# A second credential with a different network scope.
+id       = "seller-solana"
+sha256   = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+networks = ["solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"]
+rate     = 300
+enabled  = true
+
+[limits]
+# Per-client-prefix sustained request allowance in requests per minute.
+ip_rate = 1200
+# IPv4 bits used to group clients; 32 is one address.
+ip_prefix_v4 = 32
+# IPv6 bits used to group clients; 64 is one delegated prefix.
+ip_prefix_v6 = 64
+# Maximum tracked client prefixes before unknown clients are refused.
+max_clients = 65536
+# Number of trusted proxy hops used when reading X-Forwarded-For.
+trusted_proxy_hops = 0
+
+[limits.svm.ata_sponsorship]
+# Whether recipient associated-token-account creation is sponsor-funded.
+enabled = false
+
+# CORS is off because this example has no [cors] table. To enable it, add:
+# [cors]
+# origins = ["https://app.example"]
+
+[signer.evm-hot]
+# Read the 32-byte hex EVM key from an owner-only file.
+kind = "file"
+path = "/run/secrets/evm-hot.key"
+
+[signer.svm-hot]
+# Read the base58 or solana-keygen JSON keypair from an owner-only file.
+kind = "file"
+path = "/run/secrets/svm-hot.key"
+
+[[network]]
+# CAIP-2 identifier of Base mainnet.
+id = "eip155:8453"
+# Only the exact scheme is servable.
+schemes = ["exact"]
+# Signers backing this network; every id must be defined above.
+signers = ["evm-hot"]
+# Ordered failover endpoints; URLs are secrets, never literals.
+rpc = [{ url_file = "/run/secrets/base-rpc-1" }, { url_file = "/run/secrets/base-rpc-2" }]
+# Timeout of one RPC call before r402 retry and failover behavior.
+rpc_timeout = "5s"
+
+[network.evm]
+# Confirmations required before a transaction counts as settled.
+confirmations = 1
+# Use EIP-1559 transactions rather than legacy gas-price transactions.
+legacy = false
+# Maximum total fee the facilitator may pay, wei per gas as decimal text.
+max_fee_per_gas = "100000000000"
+# Maximum priority fee, wei per gas; cannot exceed max_fee_per_gas.
+max_priority_fee_per_gas = "2000000000"
+# Maximum gas the facilitator may sign for one settlement.
+gas_cap = 2000000
+# Minimum signer ether balance, in wei, for network readiness.
+min_native_balance = "10000000000000000"
+
+[[network]]
+# Solana mainnet-beta CAIP-2 identifier.
+id      = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+schemes = ["exact"]
+signers = ["svm-hot"]
+# Solana has exactly one endpoint; failover belongs in front of the service.
+rpc         = [{ url_file = "/run/secrets/solana-rpc" }]
+rpc_timeout = "5s"
+
+[network.svm]
+# Commitment used for verification and settlement observations.
+commitment = "confirmed"
+# Maximum compute-unit price in micro-lamports.
+max_compute_unit_price = 5000000
+# Minimum signer lamport balance for network readiness.
+min_native_balance = 100000000
