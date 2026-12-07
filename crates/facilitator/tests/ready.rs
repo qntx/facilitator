@@ -213,6 +213,23 @@ mod tests {
     }
 
     #[test]
+    fn readiness_json_preserves_balances_above_u64_max() {
+        let mut snapshot = ready_snapshot();
+        snapshot.networks[0].signers[0].balance = Some(u128::MAX);
+        snapshot.networks[0].signers[0].minimum = u128::MAX;
+        let (_, body) = status(&snapshot, false, true);
+        let expected = u128::MAX.to_string();
+        assert_eq!(
+            body.pointer("/networks/0/signers/0/balance"),
+            Some(&serde_json::Value::String(expected.clone()))
+        );
+        assert_eq!(
+            body.pointer("/networks/0/signers/0/minimum"),
+            Some(&serde_json::Value::String(expected))
+        );
+    }
+
+    #[test]
     fn startup_is_fatal_on_mismatch_and_unavailable_chain_identity() {
         let mismatch = Snapshot {
             ledger: true,
