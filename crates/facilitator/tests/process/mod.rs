@@ -272,18 +272,27 @@ pub async fn wait_until(timeout: Duration, description: &str, mut condition: imp
 }
 
 pub async fn get_text(url: &str) -> (reqwest::StatusCode, String) {
-    let response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .http1_only()
         .no_proxy()
+        .pool_max_idle_per_host(0)
         .build()
-        .unwrap()
-        .get(url)
-        .send()
-        .await
         .unwrap();
-    let status = response.status();
-    let body = response.text().await.unwrap();
-    (status, body)
+    let mut last = None;
+    for _ in 0..20 {
+        match client.get(url).send().await {
+            Ok(response) => {
+                let status = response.status();
+                match response.text().await {
+                    Ok(body) => return (status, body),
+                    Err(error) => last = Some(error),
+                }
+            }
+            Err(error) => last = Some(error),
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("GET {url} failed: {last:?}");
 }
 
 pub fn tempdir() -> TempDir {
