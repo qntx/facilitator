@@ -47,8 +47,8 @@ url                         = { workspace = true }
 zeroize                     = { workspace = true }
 
 [dev-dependencies]
-r402-testkit  = { workspace = true }
-tower         = { workspace = true }
+r402-testkit   = { workspace = true }
+tower          = { workspace = true }
 solana-keypair = { workspace = true }
 tempfile       = { workspace = true }
 
