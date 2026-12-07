@@ -84,6 +84,14 @@ pub fn signals() -> mpsc::Receiver<Signal> {
     receiver
 }
 
+async fn next_signal(signals: &mut mpsc::Receiver<Signal>) -> Signal {
+    loop {
+        if let Some(signal) = signals.recv().await {
+            return signal;
+        }
+    }
+}
+
 /// Runs two axum listeners and the engine shutdown state machine.
 #[allow(
     clippy::cognitive_complexity,
@@ -165,10 +173,9 @@ pub async fn run(plan: ServePlan, mut signals: mpsc::Receiver<Signal>) -> Exit {
         .await
     };
     tokio::select! {
-        second = signals.recv() => {
-            if second.is_some() {
-                tracing::warn!("second signal, exiting immediately");
-            }
+        second = next_signal(&mut signals) => {
+            let _second = second;
+            tracing::warn!("second signal, exiting immediately");
             Exit::Forced
         }
         result = clean => result,

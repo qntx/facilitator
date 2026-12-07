@@ -416,6 +416,7 @@ fn check_prefix(state: &HttpInner, client: IpAddr) -> Result<(), PrefixDeny> {
     let unseen = !seen.contains(&client);
     if unseen && state.prefix_limiter.len() >= state.settings.max_clients {
         state.prefix_limiter.retain_recent();
+        seen.clear();
         if state.prefix_limiter.len() >= state.settings.max_clients {
             return Err(PrefixDeny::ClientsFull);
         }
