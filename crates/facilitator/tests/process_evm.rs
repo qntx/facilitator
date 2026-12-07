@@ -17,6 +17,8 @@ mod tests {
         clippy::missing_assert_message,
         clippy::shadow_unrelated,
         clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::items_after_statements,
         reason = "process chain tests use concise panic-driven fixtures and evidence output"
     )]
 
@@ -463,9 +465,8 @@ mod tests {
                 claimants[index].clone(),
             ));
         }
-        let mut proven = Vec::new();
         let proof_started = Instant::now();
-        loop {
+        let proven = loop {
             let rows = wait_pending_rows(&ledger_path(temp.path()), 10).await;
             let mut unmined = Vec::new();
             for row in rows {
@@ -482,14 +483,13 @@ mod tests {
                 }
             }
             if unmined.len() == 10 {
-                proven = unmined;
-                break;
+                break unmined;
             }
             assert!(
                 proof_started.elapsed() < Duration::from_secs(5),
                 "timed out proving ten recorded unmined transactions"
             );
-        }
+        };
         println!(
             "E3 kill point: proven_state1={} example_tx={}",
             proven.len(),
@@ -548,7 +548,7 @@ mod tests {
         let expiry = requests
             .iter()
             .map(valid_before)
-            .map(|time| time.as_secs())
+            .map(r402::core::time::UnixTime::as_secs)
             .max()
             .unwrap();
         let now = SystemTime::now()

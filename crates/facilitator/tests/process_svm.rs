@@ -15,6 +15,9 @@ mod tests {
         clippy::indexing_slicing,
         clippy::missing_assert_message,
         clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::shadow_unrelated,
+        clippy::items_after_statements,
         reason = "process chain tests use concise panic-driven fixtures and evidence output"
     )]
 
@@ -24,6 +27,7 @@ mod tests {
 
     use axum::routing::get;
     use r402::http::{PayLayer, PaymentLayer, Routes};
+    use r402::server::FacilitatorPort as _;
     use tokio::sync::Mutex;
     use tower::{Layer as _, ServiceExt as _};
 
@@ -208,7 +212,6 @@ mod tests {
         let payments = SvmPayments::new(&chain, &facilitator.api_url).await;
         let request = payments.request().await;
         let claimant = r402::core::settlement::ClaimantKey::new("s3-claimant").unwrap();
-        use r402::server::FacilitatorPort as _;
         let settled = payments.remote.settle(&request, &claimant).await.unwrap();
         assert!(settled.success, "{settled:?}");
         let (metrics_status, metrics) =

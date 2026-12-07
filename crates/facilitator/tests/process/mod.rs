@@ -14,6 +14,9 @@
     clippy::shadow_unrelated,
     clippy::too_many_lines,
     clippy::cognitive_complexity,
+    clippy::excessive_nesting,
+    clippy::struct_excessive_bools,
+    clippy::items_after_statements,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::unused_async,
@@ -45,9 +48,7 @@ pub fn chains_required() -> bool {
 }
 
 pub fn skip_or_fail(reason: &str) -> bool {
-    if chains_required() {
-        panic!("required chain tool missing: {reason}");
-    }
+    assert!(!chains_required(), "required chain tool missing: {reason}");
     println!("skipped: {reason}");
     false
 }
