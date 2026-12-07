@@ -502,8 +502,7 @@ impl EvmPayments {
             http,
             RemoteConfig::default(),
         ));
-        let port: Arc<dyn r402::server::FacilitatorPort> =
-            Arc::<r402::http::RemoteFacilitator>::clone(&remote);
+        let port: Arc<dyn r402::server::FacilitatorPort> = Arc::<RemoteFacilitator>::clone(&remote);
         let offer = Offer {
             scheme: "exact".parse().unwrap(),
             network: NETWORK.parse().unwrap(),
