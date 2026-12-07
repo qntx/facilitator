@@ -28,7 +28,6 @@ serde                       = { version = "1.0.229", features = ["derive", "std"
 serde_json                  = { version = "1.0.157" }
 toml                        = { version = "1.2.3", features = ["parse", "serde"] }
 clap                        = { version = "4.6.10", features = ["derive", "std", "help", "usage", "error-context"] }
-humantime-serde             = { version = "1.1.1" }
 governor                    = { version = "0.10.4" }
 metrics                     = { version = "0.24.6" }
 metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
@@ -38,11 +37,14 @@ zeroize                     = { version = "1.9.2", features = ["zeroize_derive"]
 sha2                        = { version = "0.11.1" }
 subtle                      = { version = "2.6.1" }
 hex                         = { version = "0.4.3" }
+bs58                        = { version = "0.5.1" }
+url                         = { version = "2.5.9" }
 reqwest                     = { version = "0.13.5", features = ["json", "rustls"] }
 thiserror                   = { version = "2.0.21", default-features = false, features = ["std"] }
 
 # dev-only
-tempfile = { version = "3.27.0" }
+tempfile       = { version = "3.27.0" }
+solana-keypair = { version = "=4.0.1" }
 
 # A panic inside one settlement task must not kill a process that holds the
 # only ledger lease (house-style.md §2 flags this). Revisit after fuzzing.

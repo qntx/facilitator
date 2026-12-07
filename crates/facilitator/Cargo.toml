@@ -1,0 +1,45 @@
+[package]
+name                   = "facilitator"
+description.workspace  = true
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+keywords.workspace     = true
+categories.workspace   = true
+readme.workspace       = true
+# cargo publish --dry-run cannot accept the pinned r402 git dependency;
+# the cutover PR flips this to true and re-enables package-check.
+publish = false
+
+[lib]
+name = "facilitator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "facilitator"
+path = "src/main.rs"
+
+[dependencies]
+r402 = { workspace = true, features = ["evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+
+bs58               = { workspace = true }
+clap               = { workspace = true }
+hex                = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+thiserror          = { workspace = true }
+toml               = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+url                = { workspace = true }
+zeroize            = { workspace = true }
+
+[dev-dependencies]
+solana-keypair = { workspace = true }
+tempfile       = { workspace = true }
+
+[lints]
+workspace = true
