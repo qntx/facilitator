@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use r402::core::BoxFuture;
 use r402::core::network::Network;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::secret::Secret;
@@ -46,10 +46,26 @@ impl Check {
 pub struct SignerStatus {
     /// Signer address.
     pub address: String,
-    /// Native balance when one endpoint answered it.
+    /// Native balance when one endpoint answered it, as a decimal string.
+    #[serde(serialize_with = "serialize_option_u128")]
     pub balance: Option<u128>,
-    /// Minimum required native balance.
+    /// Minimum required native balance, as a decimal string.
+    #[serde(serialize_with = "serialize_u128")]
     pub minimum: u128,
+}
+
+fn serialize_u128<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+fn serialize_option_u128<S: Serializer>(
+    value: &Option<u128>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => serializer.collect_str(value),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// Probe result for one network.
