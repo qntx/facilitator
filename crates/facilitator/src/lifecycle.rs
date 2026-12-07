@@ -174,8 +174,7 @@ pub async fn run(plan: ServePlan, mut signals: mpsc::Receiver<Signal>) -> Exit {
     };
     tokio::select! {
         second = next_signal(&mut signals) => {
-            let _second = second;
-            tracing::warn!("second signal, exiting immediately");
+            tracing::warn!(?second, "second signal, exiting immediately");
             Exit::Forced
         }
         result = clean => result,
