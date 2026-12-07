@@ -1,16 +1,13 @@
 //! Serving lifecycle, graceful shutdown and signal handling.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use r402::facilitator::Facilitator;
-use r402::ledger_sqlite::SqliteLedger;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::http::ReadyHandle;
-use crate::ready::Snapshot;
 
 /// A process termination signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,32 +194,18 @@ async fn finish(
 ) -> Exit {
     let _api_stop_result = listeners.api_stop.send(());
     let _metrics_stop_result = listeners.metrics_stop.send(());
+    let mut api_task = listeners.api_task;
+    let mut metrics_task = listeners.metrics_task;
     let wait = async {
-        let _api_join_result = listeners.api_task.await;
-        let _metrics_join_result = listeners.metrics_task.await;
+        let _api_join_result = (&mut api_task).await;
+        let _metrics_join_result = (&mut metrics_task).await;
     };
     let _listener_timeout = tokio::time::timeout(request_timeout, wait).await;
+    api_task.abort();
+    metrics_task.abort();
     refresher.abort();
     if let Some(sweep) = sweep {
         sweep.abort();
     }
     Exit::Clean { pending }
-}
-
-/// Inputs assembled by `serve` construction.
-pub struct RuntimeParts {
-    /// Readiness snapshot receiver.
-    pub receiver: watch::Receiver<Arc<Snapshot>>,
-    /// Readiness refresher.
-    pub refresher: tokio::task::JoinHandle<()>,
-    /// Shared drain flag.
-    pub draining: Arc<AtomicBool>,
-    /// SQLite ledger requiring a sweep.
-    pub sqlite: Option<Arc<SqliteLedger>>,
-}
-
-impl std::fmt::Debug for RuntimeParts {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeParts").finish_non_exhaustive()
-    }
 }

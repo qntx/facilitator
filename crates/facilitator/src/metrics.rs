@@ -71,6 +71,7 @@ pub fn describe() {
 /// # Errors
 /// Returns [`MetricsError`] when the recorder cannot be built or another global recorder exists.
 pub fn install() -> Result<PrometheusHandle, MetricsError> {
+    describe();
     PrometheusBuilder::new()
         .set_buckets_for_metric(Matcher::Full(REQUEST_DURATION_SECONDS.to_owned()), &BUCKETS)
         .and_then(|builder| {

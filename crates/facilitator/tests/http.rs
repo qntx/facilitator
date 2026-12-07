@@ -557,4 +557,68 @@ mod tests {
             Some("duplicate_settlement")
         );
     }
+
+    #[tokio::test]
+    async fn key_scan_reaches_the_last_enabled_key() {
+        let mut ordered = settings();
+        let first = ordered.keys[0].clone();
+        ordered.keys.insert(0, first);
+        ordered.keys[0].id = "first".to_owned();
+        ordered.keys[0].sha256 = digest("first-token");
+        let (status, _, _) =
+            response(app(ordered), request("/verify", payment(), Some("token"))).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn xff_zero_hops_and_short_headers_use_the_peer() {
+        let mut forwarded = settings();
+        forwarded.ip_rate = NonZeroU32::new(1).unwrap();
+        forwarded.trusted_proxy_hops = 0;
+        let router = app(forwarded);
+        let peer = IpAddr::V4(Ipv4Addr::new(10, 9, 0, 1));
+        let first = request_from(
+            "/verify",
+            payment(),
+            Some("token"),
+            peer,
+            Some("198.51.100.8"),
+        );
+        assert_eq!(response(router.clone(), first).await.0, StatusCode::OK);
+        let second = request_from(
+            "/verify",
+            payment(),
+            Some("token"),
+            peer,
+            Some("203.0.113.9"),
+        );
+        assert_eq!(
+            response(router, second).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        let mut short = settings();
+        short.ip_rate = NonZeroU32::new(1).unwrap();
+        short.trusted_proxy_hops = 2;
+        let router = app(short);
+        let first = request_from(
+            "/verify",
+            payment(),
+            Some("token"),
+            peer,
+            Some("198.51.100.8"),
+        );
+        assert_eq!(response(router.clone(), first).await.0, StatusCode::OK);
+        let second = request_from(
+            "/verify",
+            payment(),
+            Some("token"),
+            peer,
+            Some("203.0.113.9"),
+        );
+        assert_eq!(
+            response(router, second).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
 }
