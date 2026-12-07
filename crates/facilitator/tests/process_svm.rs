@@ -70,14 +70,17 @@ mod tests {
         let mut start = 0;
         let bytes = text.as_bytes();
         for index in 0..=bytes.len() {
-            let alphabet = index < bytes.len() && matches!(bytes[index], b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z');
+            let alphabet = index < bytes.len()
+                && matches!(bytes[index], b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z');
             if alphabet {
                 continue;
             }
             if index > start {
                 let candidate = &text[start..index];
                 if (32..=44).contains(&candidate.len())
-                    && bs58::decode(candidate).into_vec().is_ok_and(|raw| raw.len() == 32)
+                    && bs58::decode(candidate)
+                        .into_vec()
+                        .is_ok_and(|raw| raw.len() == 32)
                 {
                     out.insert(candidate.to_owned());
                 }
@@ -120,11 +123,17 @@ mod tests {
         let fee_before = chain.lamports(&chain.fee_payer);
         let seller = Seller::start(payments.server.clone()).await;
         let service = PayLayer::new(Arc::new(payments.client.clone())).layer(
-            reqwest::Client::builder().http1_only().no_proxy().build().unwrap(),
+            reqwest::Client::builder()
+                .http1_only()
+                .no_proxy()
+                .build()
+                .unwrap(),
         );
         let request = reqwest::Request::new(
             reqwest::Method::GET,
-            format!("http://127.0.0.1:{SELLER_PORT}/protected").parse().unwrap(),
+            format!("http://127.0.0.1:{SELLER_PORT}/protected")
+                .parse()
+                .unwrap(),
         );
         let response = service.oneshot(request).await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
@@ -136,10 +145,25 @@ mod tests {
         let fee_after = chain.lamports(&chain.fee_payer);
         assert_eq!(buyer_before - buyer_after, AMOUNT);
         assert_eq!(merchant_after - merchant_before, AMOUNT);
-        assert!(fee_after < fee_before, "fee payer lamports did not decrease");
-        let confirmed = crate::process::svm::run(chain.validator.tool("solana").arg("-C").arg(&chain.cli_config).arg("confirm").arg("-v").arg(&receipt.transaction));
         assert!(
-            confirmed.contains("Confirmed") || confirmed.contains("Finalized") || confirmed.contains("confirmed") || confirmed.contains("finalized"),
+            fee_after < fee_before,
+            "fee payer lamports did not decrease"
+        );
+        let confirmed = crate::process::svm::run(
+            chain
+                .validator
+                .tool("solana")
+                .arg("-C")
+                .arg(&chain.cli_config)
+                .arg("confirm")
+                .arg("-v")
+                .arg(&receipt.transaction),
+        );
+        assert!(
+            confirmed.contains("Confirmed")
+                || confirmed.contains("Finalized")
+                || confirmed.contains("confirmed")
+                || confirmed.contains("finalized"),
             "{confirmed}"
         );
         println!(
@@ -151,7 +175,8 @@ mod tests {
         let exit = facilitator.terminate().await;
         assert!(exit.success());
 
-        let wrong_network = format!("solana:1{}", &chain.network[7..31]);
+        let genesis_prefix = &chain.network[7..39];
+        let wrong_network = format!("solana:1{}", &genesis_prefix[1..]);
         let wrong_config = write_svm_config(temp.path(), &chain, &wrong_network);
         let mut wrong = FacilitatorProcess::spawn(
             &wrong_config,
@@ -164,7 +189,10 @@ mod tests {
         let wrong_exit = wrong.wait_exit(Duration::from_secs(8)).await;
         let wrong_stderr = wrong.stderr();
         assert!(!wrong_exit.success());
-        assert!(wrong_stderr.contains("chain identity mismatch"), "{wrong_stderr}");
+        assert!(
+            wrong_stderr.contains("chain identity mismatch"),
+            "{wrong_stderr}"
+        );
         assert!(wrong_stderr.contains(&wrong_network), "{wrong_stderr}");
         println!("S2 evidence: network={wrong_network} exit={wrong_exit}");
 

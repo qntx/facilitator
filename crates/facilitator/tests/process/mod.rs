@@ -130,8 +130,9 @@ impl FacilitatorProcess {
         for _ in 0..200 {
             if let Some(status) = self.child.try_wait().unwrap() {
                 panic!(
-                    "facilitator exited before readiness with {status}; stderr {}",
-                    self.stderr_path.display()
+                    "facilitator exited before readiness with {status}; stderr {}\n{}",
+                    self.stderr_path.display(),
+                    fs::read_to_string(&self.stderr_path).unwrap_or_default()
                 );
             }
             if let Ok(response) = client.get(format!("{}/healthz", self.api_url)).send().await
