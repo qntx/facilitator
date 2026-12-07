@@ -23,19 +23,24 @@ name = "facilitator"
 path = "src/main.rs"
 
 [dependencies]
-r402 = { workspace = true, features = ["evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+r402 = { workspace = true, features = ["facilitator", "ledger-sqlite", "http-server", "evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
 
-bs58               = { workspace = true }
-clap               = { workspace = true }
-hex                = { workspace = true }
-serde              = { workspace = true }
-serde_json         = { workspace = true }
-thiserror          = { workspace = true }
-toml               = { workspace = true }
-tracing            = { workspace = true }
-tracing-subscriber = { workspace = true }
-url                = { workspace = true }
-zeroize            = { workspace = true }
+bs58                        = { workspace = true }
+axum                        = { workspace = true }
+clap                        = { workspace = true }
+hex                         = { workspace = true }
+metrics                     = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+reqwest                     = { workspace = true }
+serde                       = { workspace = true }
+serde_json                  = { workspace = true }
+thiserror                   = { workspace = true }
+tokio                       = { workspace = true }
+toml                        = { workspace = true }
+tracing                     = { workspace = true }
+tracing-subscriber          = { workspace = true }
+url                         = { workspace = true }
+zeroize                     = { workspace = true }
 
 [dev-dependencies]
 solana-keypair = { workspace = true }
