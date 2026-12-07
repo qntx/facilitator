@@ -1,5 +1,6 @@
 //! Serving lifecycle, graceful shutdown and signal handling.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -68,31 +69,26 @@ pub fn signals() -> mpsc::Receiver<Signal> {
         if let Ok(mut stream) =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         {
-            stream.recv().await;
-            let _send_result = terminate.send(Signal::Terminate).await;
+            while stream.recv().await.is_some() && terminate.send(Signal::Terminate).await.is_ok() {
+            }
         }
     });
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            let _send_result = sender.send(Signal::Interrupt).await;
+        while tokio::signal::ctrl_c().await.is_ok() && sender.send(Signal::Interrupt).await.is_ok()
+        {
         }
     });
     receiver
 }
 
 async fn next_signal(signals: &mut mpsc::Receiver<Signal>) -> Signal {
-    loop {
-        if let Some(signal) = signals.recv().await {
-            return signal;
-        }
+    match signals.recv().await {
+        Some(signal) => signal,
+        None => std::future::pending().await,
     }
 }
 
 /// Runs two axum listeners and the engine shutdown state machine.
-#[allow(
-    clippy::cognitive_complexity,
-    reason = "the lifecycle state transitions are intentionally linear"
-)]
 pub async fn run(plan: ServePlan, mut signals: mpsc::Receiver<Signal>) -> Exit {
     let ServePlan {
         app,
@@ -107,6 +103,40 @@ pub async fn run(plan: ServePlan, mut signals: mpsc::Receiver<Signal>) -> Exit {
         request_timeout,
     } = plan;
     let engine = facilitator.clone();
+    let listeners = spawn_listeners(app, metrics_app, api_listener, metrics_listener);
+
+    let Some(first) = signals.recv().await else {
+        return finish(request_timeout, refresher, sweep, listeners, Vec::new()).await;
+    };
+    tracing::info!(?first, "shutdown started");
+    ready.set_draining(true);
+
+    let clean = async move {
+        let pending = drain_engine(engine, shutdown_grace).await;
+        finish(request_timeout, refresher, sweep, listeners, pending).await
+    };
+    wait_for_exit(&mut signals, clean).await
+}
+
+async fn wait_for_exit(
+    signals: &mut mpsc::Receiver<Signal>,
+    clean: impl Future<Output = Exit>,
+) -> Exit {
+    tokio::select! {
+        second = next_signal(signals) => {
+            tracing::warn!(?second, "second signal, exiting immediately");
+            Exit::Forced
+        }
+        result = clean => result,
+    }
+}
+
+fn spawn_listeners(
+    app: axum::Router,
+    metrics_app: axum::Router,
+    api_listener: tokio::net::TcpListener,
+    metrics_listener: tokio::net::TcpListener,
+) -> RunningListeners {
     let (api_stop, api_stopped) = oneshot::channel::<()>();
     let (metrics_stop, metrics_stopped) = oneshot::channel::<()>();
     let api = axum::serve(
@@ -120,61 +150,27 @@ pub async fn run(plan: ServePlan, mut signals: mpsc::Receiver<Signal>) -> Exit {
         .with_graceful_shutdown(async move {
             let _metrics_result = metrics_stopped.await;
         });
-    let api_task = tokio::spawn(api.into_future());
-    let metrics_task = tokio::spawn(metrics.into_future());
-
-    let Some(first) = signals.recv().await else {
-        return finish(
-            request_timeout,
-            refresher,
-            sweep,
-            RunningListeners {
-                api_stop,
-                metrics_stop,
-                api_task,
-                metrics_task,
-            },
-            Vec::new(),
-        )
-        .await;
-    };
-    tracing::info!(?first, "shutdown started");
-    ready.set_draining(true);
-
-    let shutdown = engine.shutdown(shutdown_grace);
-    let clean = async {
-        let report = shutdown.await;
-        let pending = report
-            .pending
-            .iter()
-            .map(|key| key.as_str().to_owned())
-            .collect::<Vec<_>>();
-        if pending.is_empty() {
-            tracing::info!("drained");
-        } else {
-            tracing::warn!(pending = ?pending, "settlements still pending");
-        }
-        finish(
-            request_timeout,
-            refresher,
-            sweep,
-            RunningListeners {
-                api_stop,
-                metrics_stop,
-                api_task,
-                metrics_task,
-            },
-            pending,
-        )
-        .await
-    };
-    tokio::select! {
-        second = next_signal(&mut signals) => {
-            tracing::warn!(?second, "second signal, exiting immediately");
-            Exit::Forced
-        }
-        result = clean => result,
+    RunningListeners {
+        api_stop,
+        metrics_stop,
+        api_task: tokio::spawn(api.into_future()),
+        metrics_task: tokio::spawn(metrics.into_future()),
     }
+}
+
+async fn drain_engine(engine: Facilitator, shutdown_grace: Duration) -> Vec<String> {
+    let report = engine.shutdown(shutdown_grace).await;
+    let pending = report
+        .pending
+        .iter()
+        .map(|key| key.as_str().to_owned())
+        .collect::<Vec<_>>();
+    if pending.is_empty() {
+        tracing::info!("drained");
+    } else {
+        tracing::warn!(pending = ?pending, "settlements still pending");
+    }
+    pending
 }
 
 struct RunningListeners {

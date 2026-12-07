@@ -27,6 +27,20 @@ pub enum Check {
     Malformed,
 }
 
+impl Check {
+    /// Stable lowercase text used by the command-line probe report.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Mismatch => "mismatch",
+            Self::Unreachable => "unreachable",
+            Self::Timeout => "timeout",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
 /// One signer balance probe answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SignerStatus {

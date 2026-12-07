@@ -87,17 +87,17 @@ impl Readiness {
         snapshot
     }
 
-    /// Starts the five-second refresher after computing one startup snapshot.
-    pub async fn start(
+    /// Starts the five-second refresher with `first` as the initial published snapshot.
+    pub fn start(
         self: Arc<Self>,
         engine: Facilitator,
+        first: Snapshot,
     ) -> (
         tokio::sync::watch::Receiver<Arc<Snapshot>>,
         tokio::task::JoinHandle<()>,
     ) {
-        let first = Arc::new(self.snapshot().await);
         metrics::set_ready("engine", engine.is_accepting());
-        let (sender, receiver) = tokio::sync::watch::channel(first);
+        let (sender, receiver) = tokio::sync::watch::channel(Arc::new(first));
         let join = tokio::spawn(refresh_loop(self, engine, sender));
         (receiver, join)
     }

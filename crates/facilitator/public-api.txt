@@ -85,6 +85,7 @@ function metrics::set_signer_balance — Sets one signer native-balance gauge.
 function metrics::status_label — Maps an HTTP status to its closed label.
 module probe — Chain identity and signer-balance probes.
 enum probe::Check — One chain probe answer.
+method probe::Check::as_str — Stable lowercase text used by the command-line probe report.
 struct probe::EvmProbe — EVM chain identity and signer balance probe.
 method probe::EvmProbe::new — Creates one EVM probe.
 trait probe::NetworkProbe — A probe of one configured network.
@@ -100,7 +101,7 @@ struct ready::NetworkSnapshot — Readiness of one configured network.
 struct ready::Readiness — Computes readiness from the ledger and network probes.
 method ready::Readiness::new — Creates a readiness computer.
 method ready::Readiness::snapshot — Runs the ledger probe and every network probe concurrently.
-method ready::Readiness::start — Starts the five-second refresher after computing one startup snapshot.
+method ready::Readiness::start — Starts the five-second refresher with `first` as the initial published snapshot.
 enum ready::ReadyStatus — HTTP-style readiness answer.
 method ready::ReadyStatus::code — Numeric HTTP status code.
 struct ready::Snapshot — One readiness snapshot.

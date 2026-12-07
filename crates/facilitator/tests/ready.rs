@@ -14,7 +14,9 @@ mod tests {
         Broadcast, Completion, Lease, LedgerError, Reservation, SettledOutcome, SettlementKey,
         SettlementLedger,
     };
-    use r402::http::runtime::SystemClock;
+    use r402::facilitator::{Facilitator, FacilitatorBuilder};
+    use r402::http::runtime::{SystemClock, TokioRuntime};
+    use r402_testkit::fake::{ChainScript, FakeMechanism};
 
     struct FakeProbe {
         network: r402::core::network::Network,
@@ -52,6 +54,24 @@ mod tests {
 
     fn memory_ledger() -> Arc<dyn SettlementLedger> {
         Arc::new(MemoryLedger::new(10, Arc::new(SystemClock)))
+    }
+
+    fn engine() -> Facilitator {
+        let clock: Arc<dyn r402::core::time::Clock> = Arc::new(SystemClock);
+        FacilitatorBuilder::new(
+            r402::facilitator::Runtime {
+                clock,
+                sleeper: Arc::new(TokioRuntime),
+                spawn: Arc::new(TokioRuntime),
+            },
+            memory_ledger(),
+        )
+        .register(
+            ["eip155:1".parse().unwrap()],
+            Arc::new(FakeMechanism::scripted(&[ChainScript::confirmed()]).unwrap()),
+        )
+        .build()
+        .unwrap()
     }
 
     fn ready_snapshot() -> Snapshot {
@@ -104,6 +124,18 @@ mod tests {
         ) -> r402::core::BoxFuture<'a, Result<(), LedgerError>> {
             Box::pin(async { Err(LedgerError::Full) })
         }
+    }
+
+    #[tokio::test]
+    async fn start_publishes_the_startup_snapshot_before_refreshing() {
+        let readiness = Arc::new(Readiness::new(
+            memory_ledger(),
+            vec![probe("eip155:1", Check::Mismatch, None, 1)],
+        ));
+        let initial = ready_snapshot();
+        let (receiver, refresher) = readiness.start(engine(), initial.clone());
+        assert_eq!(receiver.borrow().as_ref(), &initial);
+        refresher.abort();
     }
 
     #[tokio::test]

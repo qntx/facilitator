@@ -1,5 +1,6 @@
 //! Command-line parsing and execution.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -53,9 +54,23 @@ pub enum CliError {
     /// RPC endpoint loading failed.
     #[error("{0}")]
     Rpc(#[from] RpcLoadError),
-    /// Startup or serving failed.
-    #[error("{0}")]
-    Serve(String),
+    /// Runtime wiring failed.
+    #[error("wiring failed: {0}")]
+    Wiring(#[from] crate::wiring::WiringError),
+    /// A fatal startup probe failed.
+    #[error("startup probe failed: {0}")]
+    Startup(#[from] crate::ready::StartupError),
+    /// Metrics installation failed.
+    #[error("metrics failed: {0}")]
+    Metrics(#[from] crate::metrics::MetricsError),
+    /// A configured listener could not be bound.
+    #[error("cannot bind {address}: {source}")]
+    Bind {
+        /// Listener address.
+        address: SocketAddr,
+        /// Operating-system bind error.
+        source: std::io::Error,
+    },
     /// One or more probes failed.
     #[error("probe failed")]
     ProbeFailed,
@@ -114,8 +129,7 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
             &signers,
             endpoints,
             std::sync::Arc::new(crate::metrics::MetricsObserver),
-        )
-        .map_err(|error| CliError::Serve(error.to_string()))?;
+        )?;
         let readiness = crate::ready::Readiness::new(wired.ledger, wired.probes);
         let snapshot = readiness.snapshot().await;
         output.push(format!(
@@ -124,7 +138,7 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
         ));
         let mut failed = !snapshot.ledger;
         for network in &snapshot.networks {
-            let chain = format!("{:?}", network.chain).to_lowercase();
+            let chain = network.chain.as_str();
             if !matches!(network.chain, crate::probe::Check::Ok) {
                 failed = true;
             }
@@ -173,40 +187,39 @@ fn print_stdout(output: &str) -> Result<(), CliError> {
 
 async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Exit, CliError> {
     let (config, signers, endpoints) = load_all(path, Mode { dev })?;
-    let metrics_handle =
-        crate::metrics::install().map_err(|error| CliError::Serve(error.to_string()))?;
+    let metrics_handle = crate::metrics::install()?;
     let wired = crate::wiring::build(
         &config,
         &signers,
         endpoints,
         std::sync::Arc::new(crate::metrics::MetricsObserver),
-    )
-    .map_err(|error| CliError::Serve(error.to_string()))?;
+    )?;
     let readiness = std::sync::Arc::new(crate::ready::Readiness::new(
         std::sync::Arc::clone(&wired.ledger),
         wired.probes.clone(),
     ));
     let first = readiness.snapshot().await;
-    crate::ready::startup_check(&first).map_err(|error| CliError::Serve(error.to_string()))?;
+    crate::ready::startup_check(&first)?;
     let api_listener = tokio::net::TcpListener::bind(config.server.listen)
         .await
-        .map_err(|error| {
-            CliError::Serve(format!("cannot bind {}: {error}", config.server.listen))
+        .map_err(|source| CliError::Bind {
+            address: config.server.listen,
+            source,
         })?;
     let metrics_listener = tokio::net::TcpListener::bind(config.server.metrics_listen)
         .await
-        .map_err(|error| {
-            CliError::Serve(format!(
-                "cannot bind {}: {error}",
-                config.server.metrics_listen
-            ))
+        .map_err(|source| CliError::Bind {
+            address: config.server.metrics_listen,
+            source,
         })?;
-    let (receiver, refresher) = std::sync::Arc::clone(&readiness)
-        .start(wired.facilitator.clone())
-        .await;
+    let (receiver, refresher) =
+        std::sync::Arc::clone(&readiness).start(wired.facilitator.clone(), first);
     let draining = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ready = crate::http::ReadyHandle::new(receiver, draining);
     let settings = crate::http::HttpSettings::from(&config);
+    if settings.anonymous {
+        tracing::warn!("anonymous access enabled; bearer authentication is not required");
+    }
     let request_timeout = settings.request_timeout;
     let app = crate::http::router(wired.facilitator.clone(), settings, ready.clone());
     let metrics_app = crate::metrics::router(metrics_handle);
