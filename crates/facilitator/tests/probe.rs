@@ -1,6 +1,9 @@
 //! Network probe tests against a local JSON-RPC server.
 
 #[cfg(test)]
+mod common;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
@@ -71,14 +74,16 @@ mod tests {
         ResponseJson(serde_json::json!({"jsonrpc":"2.0","id":1,"result":result}))
     }
 
-    async fn server(big: bool) -> String {
+    fn server(big: bool) -> String {
         let app = axum::Router::new()
             .route("/ok", axum::routing::post(rpc))
             .route("/big", axum::routing::post(rpc))
             .route("/error", axum::routing::post(rpc_error))
             .route("/malformed", axum::routing::post(malformed))
             .with_state(big);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = crate::common::bind_listener().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -100,7 +105,7 @@ mod tests {
 
     #[tokio::test]
     async fn evm_probe_parses_chain_and_hex_balance() {
-        let base = server(false).await;
+        let base = server(false);
         let probe = evm_probe(format!("{base}/ok"));
         let status = probe.probe().await;
         assert_eq!(status.chain, Check::Ok);
@@ -112,20 +117,20 @@ mod tests {
 
     #[tokio::test]
     async fn evm_probe_classifies_rpc_error_malformed_and_oversize() {
-        let base = server(false).await;
+        let base = server(false);
         let error = evm_probe(format!("{base}/error")).probe().await;
         assert_eq!(error.chain, Check::Malformed);
         let malformed = evm_probe(format!("{base}/malformed")).probe().await;
         assert_eq!(malformed.chain, Check::Malformed);
 
-        let big_base = server(true).await;
+        let big_base = server(true);
         let big = evm_probe(format!("{big_base}/big")).probe().await;
         assert_eq!(big.signers.first().unwrap().balance, None);
     }
 
     #[tokio::test]
     async fn evm_probe_detects_chain_mismatch() {
-        let base = server(false).await;
+        let base = server(false);
         let probe = EvmProbe::new(
             "eip155:1".parse().unwrap(),
             vec![secret(format!("{base}/ok"))],
@@ -140,7 +145,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_evm_endpoint_must_prove_the_same_chain() {
-        let base = server(false).await;
+        let base = server(false);
         let probe = EvmProbe::new(
             "eip155:31337".parse().unwrap(),
             vec![
@@ -169,7 +174,7 @@ mod tests {
 
     #[tokio::test]
     async fn svm_probe_parses_genesis_and_balance() {
-        let base = server(false).await;
+        let base = server(false);
         let probe = SvmProbe::new(
             "solana:11111111111111111111111111111111".parse().unwrap(),
             secret(format!("{base}/ok")),
