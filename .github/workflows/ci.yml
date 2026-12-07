@@ -107,7 +107,6 @@ jobs:
       - run: python3 tools/census.py
       - run: python3 tools/public-api.py --check
 
-
   evm-chain:
     name: EVM process chain tests
     runs-on: ubuntu-latest
