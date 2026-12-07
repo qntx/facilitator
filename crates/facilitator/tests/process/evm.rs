@@ -361,6 +361,7 @@ pub struct EvmConfigSpec {
     pub settle_timeout: String,
     pub shutdown_grace: String,
     pub request_timeout: String,
+    pub max_in_flight: u32,
 }
 
 impl Default for EvmConfigSpec {
@@ -375,6 +376,7 @@ impl Default for EvmConfigSpec {
             settle_timeout: "20s".to_owned(),
             shutdown_grace: "6s".to_owned(),
             request_timeout: "25s".to_owned(),
+            max_in_flight: 256,
         }
     }
 }
@@ -420,7 +422,7 @@ request_timeout = "{}"
 timeout = "{}"
 backoff_initial = "100ms"
 backoff_max = "1s"
-max_in_flight = 256
+max_in_flight = {}
 shutdown_grace = "{}"
 
 [ledger]
@@ -462,6 +464,7 @@ min_native_balance = "1"
 {second}"#,
         spec.request_timeout,
         spec.settle_timeout,
+        spec.max_in_flight,
         spec.shutdown_grace,
         spec.auth_required,
         spec.allow_anonymous,

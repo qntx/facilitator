@@ -77,6 +77,76 @@ mod tests {
         }
     }
 
+    struct DelayedRpc {
+        url: String,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl DelayedRpc {
+        async fn start(port: u16, target: String) -> Self {
+            #[derive(Clone)]
+            struct State {
+                target: String,
+                client: reqwest::Client,
+                gate: Arc<Mutex<()>>,
+            }
+            let state = State {
+                target,
+                client: reqwest::Client::builder()
+                    .http1_only()
+                    .no_proxy()
+                    .build()
+                    .unwrap(),
+                gate: Arc::new(Mutex::const_new(())),
+            };
+            async fn proxy(
+                axum::extract::State(state): axum::extract::State<State>,
+                body: axum::body::Bytes,
+            ) -> impl axum::response::IntoResponse {
+                let expedite = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|value| value.get("method")?.as_str().map(str::to_owned))
+                    == Some("eth_sendRawTransaction".to_owned());
+                let _guard = if expedite {
+                    None
+                } else {
+                    Some(state.gate.lock().await)
+                };
+                if !expedite {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let response = state
+                    .client
+                    .post(&state.target)
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .send()
+                    .await
+                    .unwrap();
+                (response.status(), response.bytes().await.unwrap())
+            }
+            let app = axum::Router::new()
+                .fallback(axum::routing::post(proxy))
+                .with_state(state);
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let task = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                url: format!("http://127.0.0.1:{port}"),
+                task,
+            }
+        }
+    }
+
+    impl Drop for DelayedRpc {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
     async fn spawn_ready(
         root: &Path,
         chain: &EvmChain,
@@ -138,6 +208,9 @@ mod tests {
                         .is_some_and(serde_json::Value::is_null);
                 if unmined {
                     proven.push(row);
+                    if proven.len() >= minimum {
+                        return proven;
+                    }
                 }
             }
             if proven.len() >= minimum {
@@ -149,6 +222,25 @@ mod tests {
                 ledger.display()
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn wait_pending_rows(ledger: &Path, minimum: usize) -> Vec<crate::process::LedgerRow> {
+        let started = Instant::now();
+        loop {
+            let rows = ledger_rows(ledger)
+                .into_iter()
+                .filter(|row| row.state == 1 && row.tx.is_some())
+                .collect::<Vec<_>>();
+            if rows.len() >= minimum {
+                return rows;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "timed out waiting for {minimum} recorded settlements; ledger {}",
+                ledger.display()
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 
@@ -341,7 +433,16 @@ mod tests {
         let temp = tempdir();
         let spec = EvmConfigSpec::default();
         let config = write_evm_config(temp.path(), &chain, &spec);
-        let mut facilitator = spawn_ready(temp.path(), &chain, &spec).await;
+        let delayed_rpc = DelayedRpc::start(18_655, chain.anvil.url.clone()).await;
+        let mut facilitator = FacilitatorProcess::spawn(
+            &config,
+            &temp.path().join("facilitator.stderr"),
+            crate::process::EVM_API_PORT,
+            crate::process::EVM_METRICS_PORT,
+            false,
+            &[("PROCESS_EVM_RPC_URL", delayed_rpc.url.as_str())],
+        );
+        facilitator.wait_ready().await;
         let payments =
             EvmPayments::new(&chain, &facilitator.api_url, &spec.keys[0].token, 30).await;
         let buyer_before = token_balance(&chain.anvil, chain.token, chain.buyer_address).await;
@@ -362,23 +463,63 @@ mod tests {
                 claimants[index].clone(),
             ));
         }
-        let proven = wait_pending_unmined(&chain, &ledger_path(temp.path()), 10).await;
+        let mut proven = Vec::new();
+        let proof_started = Instant::now();
+        loop {
+            let rows = wait_pending_rows(&ledger_path(temp.path()), 10).await;
+            let mut unmined = Vec::new();
+            for row in rows {
+                let transaction = chain.anvil.transaction(row.tx.as_deref().unwrap()).await;
+                if !transaction.is_null()
+                    && transaction
+                        .get("blockNumber")
+                        .is_some_and(serde_json::Value::is_null)
+                {
+                    unmined.push(row);
+                    if unmined.len() == 10 {
+                        break;
+                    }
+                }
+            }
+            if unmined.len() == 10 {
+                proven = unmined;
+                break;
+            }
+            assert!(
+                proof_started.elapsed() < Duration::from_secs(5),
+                "timed out proving ten recorded unmined transactions"
+            );
+        }
         println!(
             "E3 kill point: proven_state1={} example_tx={}",
             proven.len(),
             proven[0].tx.as_deref().unwrap_or("")
         );
+        let stop = std::process::Command::new("kill")
+            .arg("-STOP")
+            .arg(chain.anvil.id().to_string())
+            .status()
+            .unwrap();
+        assert!(stop.success());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let before_kill = ledger_counts(&ledger_path(temp.path()));
         facilitator.kill9();
         let killed = facilitator.wait_exit(Duration::from_secs(5)).await;
         let at_kill = ledger_counts(&ledger_path(temp.path()));
+        let cont = std::process::Command::new("kill")
+            .arg("-CONT")
+            .arg(chain.anvil.id().to_string())
+            .status()
+            .unwrap();
+        assert!(cont.success());
+        println!("E3 kill point proof: known_unmined=10/10");
         assert!(
-            at_kill.pending > 0,
-            "missed the state-1 kill window: {at_kill:?}"
+            at_kill.pending > 0 && at_kill.reserved > 0,
+            "missed the reserved/pending kill window: before={before_kill:?} at_kill={at_kill:?}"
         );
         let integrity_after_kill = integrity_check(&ledger_path(temp.path()));
         println!(
-            "E3 kill evidence: exit={killed} counts reserved={} pending={} settled={} integrity={integrity_after_kill}",
-            at_kill.reserved, at_kill.pending, at_kill.settled
+            "E3 kill evidence: exit={killed} before_kill={before_kill:?} at_kill={at_kill:?} integrity={integrity_after_kill}"
         );
         assert_eq!(integrity_after_kill, "ok");
         for task in initial {
@@ -478,7 +619,8 @@ mod tests {
         let final_integrity = integrity_check(&ledger_path(temp.path()));
         assert_eq!(final_integrity, "ok");
         println!(
-            "E3 evidence: settled={settled}/50 buyer_delta={} merchant_delta={} kill_counts={:?} final_counts={:?} integrity={final_integrity} duration={:?}; stderr {}",
+            "E3 evidence: settled={settled}/50 expired={}/50 buyer_delta={} merchant_delta={} kill_counts={:?} final_counts={:?} integrity={final_integrity} duration={:?}; stderr {}",
+            requests.len() - settled,
             buyer_before - buyer_after,
             merchant_after - merchant_before,
             at_kill,
