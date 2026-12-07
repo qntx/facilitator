@@ -39,6 +39,7 @@ subtle                      = { version = "2.6.1" }
 hex                         = { version = "0.4.3" }
 bs58                        = { version = "0.5.1" }
 url                         = { version = "2.5.9" }
+# Default features stay off: HTTP/2 feature unification breaks r402 Solana RPC against plaintext HTTP/1.1 validators.
 reqwest                     = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 thiserror                   = { version = "2.0.21", default-features = false, features = ["std"] }
 
@@ -47,7 +48,7 @@ tempfile       = { version = "3.27.0" }
 solana-keypair = { version = "=4.0.1" }
 
 # A panic inside one settlement task must not kill a process that holds the
-# only ledger lease (house-style.md §2 flags this). Revisit after fuzzing.
+# only ledger lease. Revisit after fuzzing.
 [profile.release]
 codegen-units = 1
 lto           = "thin"
