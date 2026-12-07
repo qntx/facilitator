@@ -31,7 +31,7 @@ mod tests {
         ResponseJson(serde_json::json!({"jsonrpc":"2.0","id":1,"result":result}))
     }
 
-    async fn rpc_server(correct: bool) -> String {
+    fn rpc_server(correct: bool) -> String {
         let app = axum::Router::new()
             .route("/", axum::routing::post(rpc))
             .with_state(correct);
@@ -119,20 +119,7 @@ min_native_balance = "1"
         path
     }
 
-    fn facilitator(config: &Path, rpc_url: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_facilitator"));
-        command
-            .arg("--config")
-            .arg(config)
-            .env("RPC_URL", rpc_url)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
-    }
-
     fn check_probe(config: &Path, rpc_url: &str) -> std::process::Output {
-        let mut command = facilitator(config, rpc_url);
-        command.arg("check");
         let mut command = Command::new(env!("CARGO_BIN_EXE_facilitator"));
         command
             .arg("check")
@@ -151,7 +138,7 @@ min_native_balance = "1"
             temp.path(),
             "backend = \"sqlite\"\npath = \"ledger/check.db\"\ncapacity = 100\nbusy_timeout = \"1s\"",
         );
-        let rpc = rpc_server(true).await;
+        let rpc = rpc_server(true);
         let output = check_probe(&config, &rpc);
         eprintln!("serve status {:?}", output.status);
         assert!(
@@ -162,9 +149,9 @@ min_native_balance = "1"
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("chain=ok"));
 
-        let wrong = rpc_server(false).await;
-        let output = check_probe(&config, &wrong);
-        assert!(!output.status.success());
+        let wrong = rpc_server(false);
+        let wrong_output = check_probe(&config, &wrong);
+        assert!(!wrong_output.status.success());
     }
 
     fn spawn_serve(config: &Path, rpc_url: &str, dev: bool) -> Child {
@@ -182,10 +169,26 @@ min_native_balance = "1"
         command.spawn().unwrap()
     }
 
+    async fn wait_health(client: &reqwest::Client, api_port: u16) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let healthy = client
+                .get(format!("http://127.0.0.1:{api_port}/healthz"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status() == reqwest::StatusCode::OK);
+            if healthy {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "server did not bind");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serve_dev_starts_and_sigterm_exits_cleanly() {
         let temp = TempDir::new().unwrap();
-        let rpc = rpc_server(true).await;
+        let rpc = rpc_server(true);
         let api_listener = crate::common::bind_listener().unwrap();
         let metrics_listener = crate::common::bind_listener().unwrap();
         let api_port = api_listener.local_addr().unwrap().port();
@@ -209,19 +212,7 @@ min_native_balance = "1"
             .no_proxy()
             .build()
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            if let Ok(response) = client
-                .get(format!("http://127.0.0.1:{api_port}/healthz"))
-                .send()
-                .await
-                && response.status() == reqwest::StatusCode::OK
-            {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "server did not bind");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_health(&client, api_port).await;
         let status = Command::new("kill")
             .arg("-TERM")
             .arg(child.id().to_string())
@@ -243,7 +234,7 @@ min_native_balance = "1"
     async fn memory_ledger_without_dev_is_refused() {
         let temp = TempDir::new().unwrap();
         let config = write_config(temp.path(), "backend = \"memory\"\ncapacity = 100");
-        let rpc = rpc_server(true).await;
+        let rpc = rpc_server(true);
         let child = spawn_serve(&config, &rpc, false);
         let output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
             .await
