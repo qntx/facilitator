@@ -1,6 +1,5 @@
 //! Command-line parsing and execution.
 
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -27,6 +26,18 @@ pub enum Command {
         /// Path to the TOML configuration file.
         #[arg(long)]
         config: PathBuf,
+        /// Run ledger and network probes.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Run the facilitator HTTP service.
+    Serve {
+        /// Path to the TOML configuration file.
+        #[arg(long)]
+        config: PathBuf,
+        /// Permit development-only settings.
+        #[arg(long)]
+        dev: bool,
     },
 }
 
@@ -42,6 +53,12 @@ pub enum CliError {
     /// RPC endpoint loading failed.
     #[error("{0}")]
     Rpc(#[from] RpcLoadError),
+    /// Startup or serving failed.
+    #[error("{0}")]
+    Serve(String),
+    /// One or more probes failed.
+    #[error("probe failed")]
+    ProbeFailed,
     /// Writing the human-readable check summary failed.
     #[error("failed to write check summary: {0}")]
     Output(#[from] std::io::Error),
@@ -50,39 +67,161 @@ pub enum CliError {
 /// Executes the parsed command.
 ///
 /// # Errors
-/// Returns [`CliError`] when loading fails or the summary cannot be written.
-pub fn run(cli: Cli) -> Result<(), CliError> {
+/// Returns [`CliError`] when loading, probing or serving fails.
+pub async fn run(cli: Cli) -> Result<crate::lifecycle::Exit, CliError> {
     match cli.command {
-        Command::Check { config } => check(&config),
+        Command::Check { config, probe } => {
+            check(&config, probe).await?;
+            Ok(crate::lifecycle::Exit::Clean {
+                pending: Vec::new(),
+            })
+        }
+        Command::Serve { config, dev } => serve(&config, dev).await,
     }
 }
 
-fn check(path: &std::path::Path) -> Result<(), CliError> {
+fn load_all(
+    path: &std::path::Path,
+    mode: Mode,
+) -> Result<(config::Config, signer::Signers, Vec<rpc::NetworkRpc>), CliError> {
     let env = SystemEnv;
-    let mode = Mode { dev: false };
     let config = config::load(path, &env, mode)?;
     let signers = signer::load(&config, &env)?;
     let rpc = rpc::load(&config, &env)?;
+    Ok((config, signers, rpc))
+}
 
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    writeln!(out, "configuration: ok")?;
+async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
+    let (config, signers, endpoints) = load_all(path, Mode { dev: false })?;
+    let mut output = vec!["configuration: ok\n".to_owned()];
     for (id, signer) in signers.iter() {
-        writeln!(
-            out,
-            "signer {id}: family={} address={}",
+        output.push(format!(
+            "signer {id}: family={} address={}\n",
             signer.family(),
             signer.address()
-        )?;
+        ));
     }
-    for network in &rpc {
-        writeln!(
-            out,
-            "network {}: rpc endpoints loaded={}",
+    for network in &endpoints {
+        output.push(format!(
+            "network {}: rpc endpoints loaded={}\n",
             network.network(),
             network.endpoint_count()
-        )?;
+        ));
     }
-    writeln!(out, "check: ok")?;
+    if probe {
+        let wired = crate::wiring::build(
+            &config,
+            &signers,
+            endpoints,
+            std::sync::Arc::new(crate::metrics::MetricsObserver),
+        )
+        .map_err(|error| CliError::Serve(error.to_string()))?;
+        let readiness = crate::ready::Readiness::new(wired.ledger, wired.probes);
+        let snapshot = readiness.snapshot().await;
+        output.push(format!(
+            "ledger probe: {}\n",
+            if snapshot.ledger { "ok" } else { "failed" }
+        ));
+        let mut failed = !snapshot.ledger;
+        for network in &snapshot.networks {
+            let chain = format!("{:?}", network.chain).to_lowercase();
+            if !matches!(network.chain, crate::probe::Check::Ok) {
+                failed = true;
+            }
+            let signer_text = network
+                .signers
+                .iter()
+                .map(|signer| {
+                    let state = match signer.balance {
+                        None => "unavailable".to_owned(),
+                        Some(balance) if balance < signer.minimum => "low".to_owned(),
+                        Some(_) => "ok".to_owned(),
+                    };
+                    format!(
+                        "{} balance={} minimum={} {}",
+                        signer.address,
+                        signer
+                            .balance
+                            .map_or_else(|| "unknown".to_owned(), |value| value.to_string()),
+                        signer.minimum,
+                        state
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            output.push(format!(
+                "network {}: chain={} {}\n",
+                network.id, chain, signer_text
+            ));
+        }
+        if failed {
+            print_stdout(&output.concat())?;
+            return Err(CliError::ProbeFailed);
+        }
+    }
+    output.push("check: ok\n".to_owned());
+    print_stdout(&output.concat())
+}
+
+fn print_stdout(output: &str) -> Result<(), CliError> {
+    use std::io::Write as _;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    out.write_all(output.as_bytes())?;
     Ok(())
+}
+
+async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Exit, CliError> {
+    let (config, signers, endpoints) = load_all(path, Mode { dev })?;
+    let metrics_handle =
+        crate::metrics::install().map_err(|error| CliError::Serve(error.to_string()))?;
+    let wired = crate::wiring::build(
+        &config,
+        &signers,
+        endpoints,
+        std::sync::Arc::new(crate::metrics::MetricsObserver),
+    )
+    .map_err(|error| CliError::Serve(error.to_string()))?;
+    let readiness = std::sync::Arc::new(crate::ready::Readiness::new(
+        std::sync::Arc::clone(&wired.ledger),
+        wired.probes.clone(),
+    ));
+    let first = readiness.snapshot().await;
+    crate::ready::startup_check(&first).map_err(|error| CliError::Serve(error.to_string()))?;
+    let api_listener = tokio::net::TcpListener::bind(config.server.listen)
+        .await
+        .map_err(|error| {
+            CliError::Serve(format!("cannot bind {}: {error}", config.server.listen))
+        })?;
+    let metrics_listener = tokio::net::TcpListener::bind(config.server.metrics_listen)
+        .await
+        .map_err(|error| {
+            CliError::Serve(format!(
+                "cannot bind {}: {error}",
+                config.server.metrics_listen
+            ))
+        })?;
+    let (receiver, refresher) = std::sync::Arc::clone(&readiness)
+        .start(wired.facilitator.clone())
+        .await;
+    let draining = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ready = crate::http::ReadyHandle::new(receiver, draining);
+    let settings = crate::http::HttpSettings::from(&config);
+    let request_timeout = settings.request_timeout;
+    let app = crate::http::router(wired.facilitator.clone(), settings, ready.clone());
+    let metrics_app = crate::metrics::router(metrics_handle);
+    let sweep = wired.sqlite.map(crate::wiring::spawn_sweep);
+    let plan = crate::lifecycle::ServePlan {
+        app,
+        metrics_app,
+        api_listener,
+        metrics_listener,
+        facilitator: wired.facilitator,
+        ready,
+        refresher,
+        sweep,
+        shutdown_grace: config.settle.shutdown_grace,
+        request_timeout,
+    };
+    Ok(crate::lifecycle::run(plan, crate::lifecycle::signals()).await)
 }

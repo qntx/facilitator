@@ -105,6 +105,8 @@
 
 pub mod cli;
 pub mod config;
+pub mod http;
+pub mod lifecycle;
 pub mod metrics;
 pub mod probe;
 pub mod ready;
