@@ -46,7 +46,6 @@ method http::ReadyHandle::snapshot — The latest readiness snapshot.
 function http::router — Builds the product HTTP router.
 module lifecycle — Serving lifecycle, graceful shutdown and signal handling.
 enum lifecycle::Exit — How the lifecycle ended.
-struct lifecycle::RuntimeParts — Inputs assembled by `serve` construction.
 struct lifecycle::ServePlan — Everything needed to run both HTTP listeners to shutdown.
 enum lifecycle::Signal — A process termination signal.
 function lifecycle::run — Runs two axum listeners and the engine shutdown state machine.
