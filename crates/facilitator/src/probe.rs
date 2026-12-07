@@ -139,8 +139,8 @@ impl JsonRpc {
 
 fn hex_quantity(value: &Value) -> Result<u128, ProbeError> {
     let text = value.as_str().ok_or(ProbeError::Malformed)?;
-    u128::from_str_radix(text.strip_prefix("0x").unwrap_or(text), 16)
-        .map_err(|_| ProbeError::Malformed)
+    let digits = text.strip_prefix("0x").ok_or(ProbeError::Malformed)?;
+    u128::from_str_radix(digits, 16).map_err(|_| ProbeError::Malformed)
 }
 
 fn combine_errors(errors: &[ProbeError]) -> Check {
