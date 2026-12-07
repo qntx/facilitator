@@ -200,12 +200,9 @@ mod tests {
         let facilitator = spawn_ready(temp.path(), &chain, &spec).await;
         let token = &spec.keys[0].token;
         let payments = EvmPayments::new(&chain, &facilitator.api_url, token, 60).await;
-        let buyer_before =
-            token_balance(&chain.anvil, chain.token, chain.buyer_address)
-                .await;
+        let buyer_before = token_balance(&chain.anvil, chain.token, chain.buyer_address).await;
         let merchant_before =
-            token_balance(&chain.anvil, chain.token, chain.merchant_address)
-                .await;
+            token_balance(&chain.anvil, chain.token, chain.merchant_address).await;
         let seller = Seller::start(payments.server.clone()).await;
         let service = PayLayer::new(Arc::new(payments.client.clone())).layer(
             reqwest::Client::builder()
@@ -233,12 +230,8 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("0x1")
         );
-        let buyer_after =
-            token_balance(&chain.anvil, chain.token, chain.buyer_address)
-                .await;
-        let merchant_after =
-            token_balance(&chain.anvil, chain.token, chain.merchant_address)
-                .await;
+        let buyer_after = token_balance(&chain.anvil, chain.token, chain.buyer_address).await;
+        let merchant_after = token_balance(&chain.anvil, chain.token, chain.merchant_address).await;
         assert_eq!(buyer_before - buyer_after, AMOUNT);
         assert_eq!(merchant_after - merchant_before, AMOUNT);
         println!(
@@ -690,8 +683,10 @@ mod tests {
         set_file_mode(&temp.path().join("keys/evm.key"), 0o600);
 
         let literal = temp.path().join("literal.toml");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("\n[evil]\nkey = \"0000000000000000000000000000000000000000000000000000000000000001\"\n");
+        let text = std::fs::read_to_string(&config).unwrap().replace(
+            NETWORK,
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        );
         std::fs::write(&literal, text).unwrap();
         expect_start_failure(
             temp.path(),

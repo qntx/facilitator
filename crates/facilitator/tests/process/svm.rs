@@ -198,15 +198,46 @@ impl SvmChain {
             ),
         )
         .unwrap();
-        run(validator.tool("solana").arg("-C").arg(&cli_config).arg("airdrop").arg("10").arg(&fee_payer));
-        run(validator.tool("solana").arg("-C").arg(&cli_config).arg("airdrop").arg("1").arg(&client));
-        let created = run(validator.tool("spl-token").arg("-C").arg(&cli_config).arg("create-token").arg("--decimals").arg("6").arg("--output").arg("json-compact"));
+        run(validator
+            .tool("solana")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("airdrop")
+            .arg("10")
+            .arg(&fee_payer));
+        run(validator
+            .tool("solana")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("airdrop")
+            .arg("1")
+            .arg(&client));
+        let created = run(validator
+            .tool("spl-token")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("create-token")
+            .arg("--decimals")
+            .arg("6")
+            .arg("--output")
+            .arg("json-compact"));
         let mint = json_last_line(&created)["commandOutput"]["address"]
             .as_str()
             .unwrap()
             .to_owned();
         let ata = |owner: &str| {
-            let out = run(validator.tool("spl-token").arg("-C").arg(&cli_config).arg("address").arg("--verbose").arg("--owner").arg(owner).arg("--token").arg(&mint).arg("--output").arg("json-compact"));
+            let out = run(validator
+                .tool("spl-token")
+                .arg("-C")
+                .arg(&cli_config)
+                .arg("address")
+                .arg("--verbose")
+                .arg("--owner")
+                .arg(owner)
+                .arg("--token")
+                .arg(&mint)
+                .arg("--output")
+                .arg("json-compact"));
             json_last_line(&out)["associatedTokenAddress"]
                 .as_str()
                 .unwrap()
@@ -214,10 +245,43 @@ impl SvmChain {
         };
         let client_ata = ata(&client);
         let merchant_ata = ata(&merchant);
-        run(validator.tool("spl-token").arg("-C").arg(&cli_config).arg("create-account").arg(&mint).arg("--owner").arg(&client).arg("--fee-payer").arg(&fee_payer_file));
-        run(validator.tool("spl-token").arg("-C").arg(&cli_config).arg("mint").arg(&mint).arg("1").arg(&client_ata).arg("--mint-authority").arg(&fee_payer_file).arg("--fee-payer").arg(&fee_payer_file));
-        run(validator.tool("spl-token").arg("-C").arg(&cli_config).arg("create-account").arg(&mint).arg("--owner").arg(&merchant).arg("--fee-payer").arg(&fee_payer_file));
-        let genesis = run(validator.tool("solana").arg("-C").arg(&cli_config).arg("genesis-hash"));
+        run(validator
+            .tool("spl-token")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("create-account")
+            .arg(&mint)
+            .arg("--owner")
+            .arg(&client)
+            .arg("--fee-payer")
+            .arg(&fee_payer_file));
+        run(validator
+            .tool("spl-token")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("mint")
+            .arg(&mint)
+            .arg("1")
+            .arg(&client_ata)
+            .arg("--mint-authority")
+            .arg(&fee_payer_file)
+            .arg("--fee-payer")
+            .arg(&fee_payer_file));
+        run(validator
+            .tool("spl-token")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("create-account")
+            .arg(&mint)
+            .arg("--owner")
+            .arg(&merchant)
+            .arg("--fee-payer")
+            .arg(&fee_payer_file));
+        let genesis = run(validator
+            .tool("solana")
+            .arg("-C")
+            .arg(&cli_config)
+            .arg("genesis-hash"));
         let genesis = genesis.trim();
         Some(Self {
             validator,
@@ -235,17 +299,38 @@ impl SvmChain {
     }
 
     pub fn token_balance(&self, ata: &str) -> u128 {
-        let out = run(self.validator.tool("spl-token").arg("-C").arg(&self.cli_config).arg("balance").arg("--address").arg(ata).arg("--output").arg("json-compact"));
-        json_last_line(&out)["amount"].as_str().unwrap().parse().unwrap()
+        let out = run(self
+            .validator
+            .tool("spl-token")
+            .arg("-C")
+            .arg(&self.cli_config)
+            .arg("balance")
+            .arg("--address")
+            .arg(ata)
+            .arg("--output")
+            .arg("json-compact"));
+        json_last_line(&out)["amount"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
     }
 
     pub fn lamports(&self, address: &str) -> u64 {
-        let out = run(self.validator.tool("solana").arg("-C").arg(&self.cli_config).arg("balance").arg(address).arg("--lamports"));
+        let out = run(self
+            .validator
+            .tool("solana")
+            .arg("-C")
+            .arg(&self.cli_config)
+            .arg("balance")
+            .arg(address)
+            .arg("--lamports"));
         out.split_whitespace().next().unwrap().parse().unwrap()
     }
 
     pub fn client_secret_b58(&self) -> String {
-        let bytes: Vec<u8> = serde_json::from_str(&std::fs::read_to_string(&self.client_file).unwrap()).unwrap();
+        let bytes: Vec<u8> =
+            serde_json::from_str(&std::fs::read_to_string(&self.client_file).unwrap()).unwrap();
         bs58::encode(bytes).into_string()
     }
 }
@@ -319,7 +404,12 @@ pub fn write_svm_config(root: &Path, chain: &SvmChain, network: &str) -> PathBuf
     std::fs::copy(&chain.fee_payer_file, &target).unwrap();
     super::set_file_mode(&target, 0o600);
     std::fs::create_dir_all(root.join("ledger")).unwrap();
-    let path = root.join("facilitator.toml");
+    let name = if network == chain.network {
+        "facilitator.toml"
+    } else {
+        "wrong-facilitator.toml"
+    };
+    let path = root.join(name);
     std::fs::write(&path, svm_config(network)).unwrap();
     path
 }
@@ -338,13 +428,25 @@ impl SvmPayments {
             reqwest::header::AUTHORIZATION,
             reqwest::header::HeaderValue::from_static("Bearer process-main-token"),
         );
-        let http = reqwest::Client::builder().http1_only().no_proxy().default_headers(headers).build().unwrap();
-        let remote = Arc::new(RemoteFacilitator::with_client(api_url.parse().unwrap(), http, RemoteConfig::default()));
+        let http = reqwest::Client::builder()
+            .http1_only()
+            .no_proxy()
+            .default_headers(headers)
+            .build()
+            .unwrap();
+        let remote = Arc::new(RemoteFacilitator::with_client(
+            api_url.parse().unwrap(),
+            http,
+            RemoteConfig::default(),
+        ));
         let port: Arc<dyn r402::server::FacilitatorPort> = remote.clone();
         let offer = Offer {
             scheme: "exact".parse().unwrap(),
             network: chain.network.parse().unwrap(),
-            price: Price::Asset(AssetAmount { asset: chain.mint.clone(), amount: Amount::from(AMOUNT) }),
+            price: Price::Asset(AssetAmount {
+                asset: chain.mint.clone(),
+                amount: Amount::from(AMOUNT),
+            }),
             pay_to: chain.merchant.clone(),
             max_timeout_seconds: 60,
             extra: None,
@@ -362,17 +464,32 @@ impl SvmPayments {
             extensions: None,
             streaming: false,
         };
-        let server = ResourceServer::builder(port, Arc::new(SystemClock), Arc::new(TokioRuntime), Arc::new(SystemRandom))
-            .mechanism(Arc::new(ExactSvmServer::new().unwrap()))
-            .route("protected", route)
+        let server = ResourceServer::builder(
+            port,
+            Arc::new(SystemClock),
+            Arc::new(TokioRuntime),
+            Arc::new(SystemRandom),
+        )
+        .mechanism(Arc::new(ExactSvmServer::new().unwrap()))
+        .route("protected", route)
+        .build()
+        .unwrap();
+        let signer: Arc<dyn r402::svm::signer::Signer> =
+            Arc::new(LocalSigner::from_base58(&chain.client_secret_b58()).unwrap());
+        let rpc = Arc::new(RpcClient::new(&chain.validator.url, RpcConfig::default()).unwrap());
+        let mechanism: Arc<dyn ClientMechanism> =
+            Arc::new(ExactSvmClient::new(signer, rpc, ClientConfig::default()).unwrap());
+        let client = Client::builder(Arc::new(SystemClock))
+            .mechanism(mechanism)
             .build()
             .unwrap();
-        let signer: Arc<dyn r402::svm::signer::Signer> = Arc::new(LocalSigner::from_base58(&chain.client_secret_b58()).unwrap());
-        let rpc = Arc::new(RpcClient::new(&chain.validator.url, RpcConfig::default()).unwrap());
-        let mechanism: Arc<dyn ClientMechanism> = Arc::new(ExactSvmClient::new(signer, rpc, ClientConfig::default()).unwrap());
-        let client = Client::builder(Arc::new(SystemClock)).mechanism(mechanism).build().unwrap();
         let required = server.payment_required("protected").await.unwrap();
-        Self { remote, server, client, required }
+        Self {
+            remote,
+            server,
+            client,
+            required,
+        }
     }
 
     pub async fn request(&self) -> PaymentRequest {
