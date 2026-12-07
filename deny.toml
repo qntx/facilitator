@@ -16,7 +16,7 @@ db-urls      = ["https://github.com/RustSec/advisory-db"]
 yanked       = "deny"
 unmaintained = "all"
 unsound      = "all"
-ignore       = [{ id = "RUSTSEC-2026-0387", reason = "REACHABLE once phase 2 lands: facilitator transaction signing (AccountSubmitter) and LocalSigner run secret scalars through affected crypto-bigint 0.5 operations (via k256 0.13 <- alloy-primitives / alloy-signer(-local)); exploitation needs a local or co-resident timing channel on the signing host; signature recovery in verify processes only public inputs; no fix is compatible with alloy's k256 0.13 pin; review by 2027-03-06" }, { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained but is a proc-macro executed at build time only, via alloy-primitives and syn-solidity/alloy-sol-macro; no paste code is linked into any binary; no safe upgrade is available in the alloy 1.7.3 dependency line; review by 2027-03-06" }]
+ignore       = [{ id = "RUSTSEC-2026-0387", reason = "REACHABLE: this binary signs EVM settlement transactions with r402-evm FacilitatorAccount, whose secret scalars go through the affected crypto-bigint 0.5.5 operations (r402-evm -> alloy-signer-local -> alloy-signer / k256 0.13 -> elliptic-curve 0.13 -> crypto-bigint 0.5); exploitation needs a local or co-resident timing channel on the signing host; signature recovery in verify processes only public inputs; no fix is compatible with alloy's k256 0.13 pin; review by 2027-03-06" }, { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained but is a proc-macro executed at build time only, via alloy-primitives and syn-solidity/alloy-sol-macro; no paste code is linked into any binary; no safe upgrade is available in the alloy 1.7.3 dependency line; review by 2027-03-06" }]
 
 [licenses]
 unused-allowed-license = "warn"
@@ -26,9 +26,10 @@ confidence-threshold   = 0.93
 [bans]
 multiple-versions = "warn"
 wildcards         = "deny"
-# The single git allowance exists because r402 is consumed as a git
-# dependency pinned to a full commit until r402 1.0 is on crates.io;
-# the cutover PR removes it.
+# r402 and r402-testkit are git dependencies without a version key, which
+# cargo-deny reports as wildcards; allow-wildcard-paths permits them only
+# because this crate is `publish = false`. Registry wildcards stay denied.
+# The cutover PR to crates.io versions sets this back to false.
 allow-wildcard-paths = true
 deny                 = []
 skip                 = []
