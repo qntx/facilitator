@@ -1,0 +1,492 @@
+//! Cross-field and type-level configuration tests.
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use facilitator::config::{Config, ConfigError, Mode, load_str};
+    use facilitator::secret::Env;
+
+    const EVM_NETWORK: &str = r#"
+[[network]]
+id = "eip155:31337"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.evm]
+confirmations = 1
+legacy = false
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+"#;
+
+    const BASELINE: &str = r#"
+[server]
+listen = "127.0.0.1:8402"
+metrics_listen = "127.0.0.1:9402"
+max_body_bytes = 65536
+request_timeout = "30s"
+
+[settle]
+timeout = "20s"
+backoff_initial = "500ms"
+backoff_max = "4s"
+max_in_flight = 256
+shutdown_grace = "25s"
+
+[ledger]
+backend = "sqlite"
+path = "ledger.db"
+capacity = 10000
+busy_timeout = "2s"
+
+[auth]
+required = true
+
+[[auth.key]]
+id = "seller-a"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+networks = ["eip155:31337"]
+rate = 600
+
+[limits]
+ip_rate = 1200
+ip_prefix_v4 = 32
+ip_prefix_v6 = 64
+max_clients = 65536
+trusted_proxy_hops = 0
+
+[limits.svm.ata_sponsorship]
+enabled = false
+
+[signer.evm-hot]
+kind = "env"
+var = "EVM_KEY"
+
+[[network]]
+id = "eip155:31337"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.evm]
+confirmations = 1
+legacy = false
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+"#;
+
+    struct FakeEnv(HashMap<String, String>);
+
+    impl Env for FakeEnv {
+        fn var(&self, name: &str) -> Option<String> {
+            self.0.get(name).cloned()
+        }
+    }
+
+    fn parse(text: &str) -> Result<Config, ConfigError> {
+        parse_mode(text, &Mode::without_overlays(false))
+    }
+
+    fn parse_mode(text: &str, mode: &Mode) -> Result<Config, ConfigError> {
+        let env = FakeEnv(HashMap::new());
+        load_str(text, Path::new("facilitator.toml"), &env, mode)
+    }
+
+    fn accept(text: &str) {
+        assert!(parse(text).is_ok());
+    }
+
+    fn refuse(text: &str) -> ConfigError {
+        parse(text).unwrap_err()
+    }
+
+    fn memory_ledger(text: &str) -> String {
+        text.replace(
+            "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
+            "backend = \"memory\"\ncapacity = 10000",
+        )
+    }
+
+    #[test]
+    fn c1_max_body_bytes_bound() {
+        accept(BASELINE);
+        let text = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262145");
+        assert!(matches!(refuse(&text), ConfigError::MaxBodyBytes));
+    }
+
+    #[test]
+    fn c2_request_timeout_exceeds_settle_timeout() {
+        accept(BASELINE);
+        let text = BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"20s\"");
+        assert!(matches!(refuse(&text), ConfigError::RequestTimeout));
+    }
+
+    #[test]
+    fn c3_sqlite_busy_timeout_fits_settle_timeout() {
+        accept(BASELINE);
+        let text = BASELINE.replace("busy_timeout = \"2s\"", "busy_timeout = \"20s\"");
+        assert!(matches!(refuse(&text), ConfigError::SettleBusyTimeout));
+    }
+
+    #[test]
+    fn c4_rpc_budget_fits_settle_timeout() {
+        accept(BASELINE);
+        let text = BASELINE.replace("rpc_timeout = \"5s\"", "rpc_timeout = \"6s\"");
+        assert!(matches!(refuse(&text), ConfigError::RpcBudget { index: 0 }));
+    }
+
+    #[test]
+    fn c5_backoff_ordering() {
+        accept(BASELINE);
+        let text = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"400ms\"");
+        assert!(matches!(refuse(&text), ConfigError::BackoffOrder));
+    }
+
+    #[test]
+    fn c6_shutdown_grace_covers_settlement() {
+        accept(BASELINE);
+        let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"19s\"");
+        assert!(matches!(refuse(&text), ConfigError::ShutdownGrace));
+    }
+
+    #[test]
+    fn c7_memory_ledger_requires_dev() {
+        let text = memory_ledger(BASELINE);
+        assert!(parse_mode(&text, &Mode::without_overlays(true)).is_ok());
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::MemoryLedgerRequiresDev
+        ));
+    }
+
+    #[test]
+    fn c8_disabled_auth_requires_dev_or_anonymous() {
+        let anonymous = BASELINE.replace(
+            "required = true",
+            "required = false\nallow_anonymous = true",
+        );
+        accept(&anonymous);
+        let dev = BASELINE.replace("required = true", "required = false");
+        assert!(parse_mode(&dev, &Mode::without_overlays(true)).is_ok());
+        assert!(matches!(
+            refuse(&dev),
+            ConfigError::AuthDisabledRequiresDevOrAnonymous
+        ));
+        let conflict =
+            BASELINE.replace("required = true", "required = true\nallow_anonymous = true");
+        assert!(matches!(
+            refuse(&conflict),
+            ConfigError::AnonymousWithRequiredAuth
+        ));
+    }
+
+    #[test]
+    fn c9_required_auth_needs_enabled_key() {
+        accept(BASELINE);
+        let text = BASELINE.replace("rate = 600", "rate = 600\nenabled = false");
+        assert!(matches!(refuse(&text), ConfigError::NoEnabledAuthKeys));
+    }
+
+    #[test]
+    fn c10_key_ids_and_digests_are_unique() {
+        accept(BASELINE);
+        let duplicate_id = format!(
+            "{BASELINE}\n[[auth.key]]\nid=\"seller-a\"\nsha256=\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"\nnetworks=[\"eip155:31337\"]\nrate=10\n"
+        );
+        assert!(matches!(
+            refuse(&duplicate_id),
+            ConfigError::DuplicateKeyId { first: 0, index: 1 }
+        ));
+        let duplicate_digest = format!(
+            "{BASELINE}\n[[auth.key]]\nid=\"seller-b\"\nsha256=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nnetworks=[\"eip155:31337\"]\nrate=10\n"
+        );
+        assert!(matches!(
+            refuse(&duplicate_digest),
+            ConfigError::DuplicateKeyDigest { first: 0, index: 1 }
+        ));
+    }
+
+    #[test]
+    fn c11_key_patterns_match_configured_networks() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("networks = [\"eip155:31337\"]", "networks = []");
+        assert!(matches!(
+            refuse(&empty),
+            ConfigError::EmptyKeyNetworks { index: 0 }
+        ));
+        let unmatched =
+            BASELINE.replace("networks = [\"eip155:31337\"]", "networks = [\"eip155:1\"]");
+        assert!(matches!(
+            refuse(&unmatched),
+            ConfigError::KeyNetworkUnmatched {
+                key_index: 0,
+                pattern_index: 0
+            }
+        ));
+    }
+
+    #[test]
+    fn c12_at_least_one_unique_network() {
+        accept(BASELINE);
+        let none = BASELINE.replace(EVM_NETWORK, "");
+        assert!(matches!(refuse(&none), ConfigError::NoNetworks));
+        let duplicate = format!("{BASELINE}\n{EVM_NETWORK}");
+        assert!(matches!(
+            refuse(&duplicate),
+            ConfigError::DuplicateNetwork { first: 0, index: 1 }
+        ));
+    }
+
+    #[test]
+    fn c13_schemes_nonempty_unique_exact() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("schemes = [\"exact\"]", "schemes = []");
+        assert!(matches!(
+            refuse(&empty),
+            ConfigError::EmptySchemes { index: 0 }
+        ));
+        let duplicate =
+            BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"exact\", \"exact\"]");
+        assert!(matches!(
+            refuse(&duplicate),
+            ConfigError::DuplicateScheme {
+                index: 0,
+                scheme_index: 1
+            }
+        ));
+        let unsupported = BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"upto\"]");
+        assert!(matches!(
+            refuse(&unsupported),
+            ConfigError::UnsupportedScheme {
+                index: 0,
+                scheme_index: 0
+            }
+        ));
+    }
+
+    #[test]
+    fn c14_signer_references_are_complete() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("signers = [\"evm-hot\"]", "signers = []");
+        assert!(matches!(
+            refuse(&empty),
+            ConfigError::EmptyNetworkSigners { index: 0 }
+        ));
+        let duplicate = BASELINE.replace(
+            "signers = [\"evm-hot\"]",
+            "signers = [\"evm-hot\", \"evm-hot\"]",
+        );
+        assert!(matches!(
+            refuse(&duplicate),
+            ConfigError::DuplicateNetworkSigner {
+                index: 0,
+                signer_index: 1
+            }
+        ));
+        let undefined = BASELINE.replace("signers = [\"evm-hot\"]", "signers = [\"missing\"]");
+        assert!(matches!(
+            refuse(&undefined),
+            ConfigError::UndefinedSigner {
+                index: 0,
+                signer_index: 0
+            }
+        ));
+        let unreferenced = format!("{BASELINE}\n[signer.extra]\nkind=\"env\"\nvar=\"EXTRA_KEY\"\n");
+        assert!(matches!(
+            refuse(&unreferenced),
+            ConfigError::UnreferencedSigner { .. }
+        ));
+    }
+
+    fn solana_network(signers: &str, rpc: &str) -> String {
+        format!(
+            "\n[[network]]\nid=\"solana:11111111111111111111111111111111\"\nschemes=[\"exact\"]\nsigners=[{signers}]\nrpc=[{rpc}]\nrpc_timeout=\"5s\"\n\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
+        )
+    }
+
+    #[test]
+    fn c15_signer_cannot_cross_families() {
+        accept(BASELINE);
+        let text = format!(
+            "{BASELINE}{}",
+            solana_network("\"evm-hot\"", "{ url_env = \"SVM_RPC\" }")
+        );
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::MixedSignerFamily { .. }
+        ));
+    }
+
+    #[test]
+    fn c16_rpc_nonempty_and_solana_singleton() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("rpc = [{ url_env = \"EVM_RPC\" }]", "rpc = []");
+        assert!(matches!(refuse(&empty), ConfigError::EmptyRpc { index: 0 }));
+        let svm_signer = "\n[signer.svm-hot]\nkind=\"env\"\nvar=\"SVM_KEY\"\n";
+        let text = format!(
+            "{BASELINE}{svm_signer}{}",
+            solana_network(
+                "\"svm-hot\"",
+                "{ url_env = \"SVM_RPC\" }, { url_env = \"SVM_RPC_TWO\" }"
+            )
+        );
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::SolanaRpcCount { index: 1 }
+        ));
+    }
+
+    #[test]
+    fn c17_namespace_and_family_table_correspond() {
+        accept(BASELINE);
+        let unsupported = BASELINE.replace("id = \"eip155:31337\"", "id = \"cosmos:31337\"");
+        assert!(matches!(
+            refuse(&unsupported),
+            ConfigError::UnsupportedNamespace { index: 0 }
+        ));
+        let missing = BASELINE.replace(
+        "\n[network.evm]\nconfirmations = 1\nlegacy = false\nmax_fee_per_gas = \"100000000000\"\nmax_priority_fee_per_gas = \"2000000000\"\ngas_cap = 2000000\nmin_native_balance = \"10000000000000000\"\n",
+        "",
+    );
+        assert!(matches!(
+            refuse(&missing),
+            ConfigError::MissingFamilyTable { index: 0 }
+        ));
+        let wrong = BASELINE.replace(
+        "[network.evm]\nconfirmations = 1\nlegacy = false\nmax_fee_per_gas = \"100000000000\"\nmax_priority_fee_per_gas = \"2000000000\"\ngas_cap = 2000000\nmin_native_balance = \"10000000000000000\"",
+        "[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000",
+    );
+        assert!(matches!(
+            refuse(&wrong),
+            ConfigError::WrongFamilyTable { index: 0 }
+        ));
+        let both = format!(
+            "{BASELINE}\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
+        );
+        assert!(matches!(
+            refuse(&both),
+            ConfigError::ConflictingFamilyTables { index: 0 }
+        ));
+    }
+
+    #[test]
+    fn c18_evm_fee_and_gas_bounds() {
+        accept(BASELINE);
+        let zero = BASELINE.replace(
+            "max_fee_per_gas = \"100000000000\"",
+            "max_fee_per_gas = \"0\"",
+        );
+        assert!(matches!(
+            refuse(&zero),
+            ConfigError::EvmZeroMaxFee { index: 0 }
+        ));
+        let priority = BASELINE.replace(
+            "max_priority_fee_per_gas = \"2000000000\"",
+            "max_priority_fee_per_gas = \"100000000001\"",
+        );
+        assert!(matches!(
+            refuse(&priority),
+            ConfigError::EvmPriorityFee { index: 0 }
+        ));
+        let gas = BASELINE.replace("gas_cap = 2000000", "gas_cap = 20999");
+        assert!(matches!(refuse(&gas), ConfigError::EvmGasCap { index: 0 }));
+    }
+
+    #[test]
+    fn c19_cors_origins_are_well_formed() {
+        accept(BASELINE);
+        let valid = format!("{BASELINE}\n[cors]\norigins=[\"https://app.example\"]\n");
+        accept(&valid);
+        for origin in [
+            "ftp://app.example",
+            "https://app.example/path",
+            "https://app.example?x=1",
+            "https://user@app.example",
+        ] {
+            let text = format!("{BASELINE}\n[cors]\norigins=[\"{origin}\"]\n");
+            assert!(matches!(
+                refuse(&text),
+                ConfigError::CorsOrigin { index: 0 }
+            ));
+        }
+    }
+
+    #[test]
+    fn c20_ip_prefix_bounds() {
+        accept(BASELINE);
+        let v4 = BASELINE.replace("ip_prefix_v4 = 32", "ip_prefix_v4 = 33");
+        assert!(matches!(refuse(&v4), ConfigError::Ipv4Prefix));
+        let v6 = BASELINE.replace("ip_prefix_v6 = 64", "ip_prefix_v6 = 129");
+        assert!(matches!(refuse(&v6), ConfigError::Ipv6Prefix));
+    }
+
+    #[test]
+    fn c21_environment_overlays_must_parse_and_apply() {
+        let mut values = HashMap::new();
+        values.insert("FACILITATOR_LISTEN".to_owned(), "127.0.0.1:9999".to_owned());
+        values.insert(
+            "FACILITATOR_METRICS_LISTEN".to_owned(),
+            "127.0.0.1:9998".to_owned(),
+        );
+        let env = FakeEnv(values);
+        let mode = Mode::new(false, &env);
+        let parsed = load_str(BASELINE, Path::new("facilitator.toml"), &env, &mode).unwrap();
+        assert_eq!(parsed.server.listen.port(), 9999);
+        assert_eq!(parsed.server.metrics_listen.port(), 9998);
+
+        let mut bad_values = HashMap::new();
+        bad_values.insert("FACILITATOR_LISTEN".to_owned(), "not-an-address".to_owned());
+        let bad_env = FakeEnv(bad_values);
+        let bad_mode = Mode::new(false, &bad_env);
+        let error =
+            load_str(BASELINE, Path::new("facilitator.toml"), &bad_env, &bad_mode).unwrap_err();
+        assert!(matches!(
+            error,
+            ConfigError::EnvOverlay {
+                variable: "FACILITATOR_LISTEN"
+            }
+        ));
+    }
+
+    #[test]
+    fn type_level_rules_refuse_bad_values() {
+        accept(BASELINE);
+        let cases = [
+            BASELINE.replace(
+                "request_timeout = \"30s\"",
+                "request_timeout = \"30s\"\nunknown = 1",
+            ),
+            BASELINE.replace("max_in_flight = 256", "max_in_flight = 0"),
+            BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"1h30m\""),
+            BASELINE.replace("id = \"eip155:31337\"", "id = \"EIP155:31337\""),
+            BASELINE.replace(
+                "sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+                "sha256 = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"",
+            ),
+            BASELINE.replace("id = \"seller-a\"", "id = \"seller$\""),
+            BASELINE.replace(
+                "max_fee_per_gas = \"100000000000\"",
+                "max_fee_per_gas = \"abc\"",
+            ),
+            BASELINE.replace("backend = \"sqlite\"", "backend = \"postgres\""),
+            BASELINE.replace("kind = \"env\"", "kind = \"vault\""),
+            BASELINE.replace(
+                "rpc = [{ url_env = \"EVM_RPC\" }]",
+                "rpc = [{ url_env = \"EVM_RPC\", url_file = \"rpc\" }]",
+            ),
+            BASELINE.replace("rpc = [{ url_env = \"EVM_RPC\" }]", "rpc = [{}]"),
+        ];
+        for text in cases {
+            assert!(matches!(refuse(&text), ConfigError::Parse { .. }));
+        }
+    }
+}
