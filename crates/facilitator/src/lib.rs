@@ -37,7 +37,7 @@
 //!
 //! [auth]
 //! required = true
-//! allow_anonymous = false
+//! allow_anonymous = false             # explicit non-dev acknowledgement when required is false
 //!
 //! [[auth.key]]
 //! id = "seller-a"                    # 1-64 chars from [A-Za-z0-9._-]
@@ -96,6 +96,12 @@
 //! refused before typed parsing; only `auth.key[*].sha256` digests and
 //! `cors.origins[*]` URLs are exempt for their respective rules.
 //!
+//! When `auth.required` is false, requests without an `Authorization` header are
+//! anonymous. Outside `--dev`, validation also requires `allow_anonymous = true` as
+//! an explicit acknowledgement; `allow_anonymous` does not independently control
+//! whether anonymous access is active. Startup logs one warning whenever anonymous
+//! access is active.
+//!
 //! # Command line
 //!
 //! `facilitator check --config <file>` validates configuration, signer keys and RPC
@@ -108,14 +114,20 @@
 //! # HTTP surface
 //!
 //! r402 serves `POST /verify`, `POST /settle` and `GET /supported`. Product
-//! middleware applies, in order, the client-prefix limiter, bearer authentication,
-//! the per-key limiter, the bounded body read, payment network authorization and
-//! forwarding with headers unchanged. Refusals are JSON objects with one of
+//! middleware first returns 404 for every other x402-router path, including r402's
+//! internal `/health`, then applies the client-prefix limiter, bearer
+//! authentication, the per-key limiter, the bounded body read, payment network
+//! authorization and forwarding with headers unchanged. A present but malformed or
+//! non-matching `Authorization` header is always 401; only an absent header may be
+//! anonymous when anonymous access is active. Refusals are JSON objects with one of
 //! `unauthorized`, `forbidden_network`, `payload_too_large`, `rate_limited` or
 //! `clients_full`; 401 responses carry `WWW-Authenticate: Bearer` and 429 responses
-//! carry `Retry-After`. `GET /healthz` always answers while the process runs and
-//! `GET /readyz` exposes the readiness snapshot. Every other path, including r402's
-//! internal `/health`, is 404 before authentication.
+//! carry `Retry-After`. The client-prefix map is compacted when it reaches
+//! `limits.max_clients` and remains bounded by that value plus entries inserted by
+//! concurrent requests already in flight. `GET /healthz` always answers while the
+//! process runs and `GET /readyz` exposes the readiness snapshot. Unknown paths are
+//! 404 before authentication. CORS headers are emitted only for exact configured
+//! origins; allowed headers include `Authorization` and `Idempotency-Key`.
 //!
 //! # Readiness, metrics and lifecycle
 //!
@@ -128,11 +140,13 @@
 //! `settle.shutdown_grace`, stops listeners within `server.request_timeout` and
 //! exits zero; a second signal forces exit one.
 //!
-//! # r402 additions this product waits for
+//! # External additions this product waits for
 //!
-//! Chain identity, native balance, genesis hash, hosted discovery, testnet fixtures,
-//! containers, compose/systemd units, SBOM generation and soak packaging are absent
-//! here because they belong to r402 or a later packaging lane.
+//! r402's provider traits do not yet expose chain identity, native balances or
+//! genesis hashes, so this crate implements those read-only startup probes in
+//! `probe.rs`. Hosted discovery, testnet fixtures, containers, compose/systemd
+//! units, SBOM generation and soak packaging belong to r402 or packaging outside
+//! this crate.
 #![forbid(unsafe_code)]
 
 pub mod cli;

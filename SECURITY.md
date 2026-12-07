@@ -55,8 +55,8 @@ metrics, logs and lifecycle.
 
 - `server.metrics_listen` serves `GET /metrics` (Prometheus text format)
   with no authentication. It must be bound to a private interface or
-  loopback; an operator who exposes it leaks per-key request rates,
-  signer addresses and readiness state.
+  loopback; an operator who exposes it leaks request and refusal rates,
+  operation timings, signer balances and addresses, and readiness state.
 - The metrics series carry only closed label sets: operation, network,
   scheme, status, outcome, kind, reason, probe, component, signer (one
   of the facilitator's own signer addresses). A request can carry an
@@ -84,11 +84,20 @@ metrics, logs and lifecycle.
 
 - `Authorization: Bearer <token>` is checked against the SHA-256 digests
   of every enabled key with `subtle::ConstantTimeEq`; all digests are
-  compared (no early exit). A missing, non-bearer, or non-matching token
-  is `401`. `auth.required = false` is logged at `warn` at startup.
-- Per-key and per-client-IP rate limiting uses two bounded `governor`
-  token-bucket maps; a map at its bound refuses new keys with `429`
-  before the request reaches r402, so no ledger reservation can happen.
+  compared (no early exit). When `auth.required = true`, a missing,
+  malformed or non-matching header is `401`. When it is `false`, only a
+  completely absent header may use anonymous access; a present malformed
+  or non-matching header is still `401`. Anonymous access is logged at
+  `warn` once at startup.
+- Per-key limiting uses one bounded direct `governor` limiter per
+  configured key. Per-client-prefix limiting uses one keyed `governor`
+  map bounded by `limits.max_clients` plus entries created by concurrent
+  requests already in flight. Before a request is checked, the map is
+  compacted with `retain_recent` when it reaches the configured bound
+  (stale GCRA entries become evictable after one emission interval); if
+  it remains full the request is refused as `429 clients_full` with
+  `Retry-After: 1`. Rate refusals happen before the request reaches
+  r402, so no ledger reservation can happen.
 - The `Idempotency-Key` header is never read, rewritten or removed by
   the product.
 
@@ -104,5 +113,6 @@ metrics, logs and lifecycle.
 
 - The facilitator hosts no admin API, no settlement lookup, no discovery
   hosting, no multi-tenant billing, no hosted key management, no hot
-  configuration reload, and no v1 protocol. Container, compose, systemd,
-  SBOM, soak and testnets are a later lane's scope.
+  configuration reload, and no v1 protocol. Container images, compose or
+  systemd units, SBOM generation, soak packaging and public testnet
+  deployments are not part of this repository.

@@ -9,10 +9,7 @@ Please read it before opening a pull request.
 paths instead of adding compatibility layers, choose the simplest
 implementation that fully meets the requirement, grow the system in
 layers on top of a product that already works, and keep components
-modular. The design document
-(`~/Desktop/qntx/lane-work/fac1/DESIGN.md` outside this tree) wins over
-any other input where they differ; if you find it wrong against the
-specification, stop and report instead of improvising.
+modular.
 
 By contributing, you agree that your contributions are dual-licensed
 under the project's [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)
@@ -55,8 +52,9 @@ crates/
   facilitator/   the library and the binary: configuration, secrets,
                  wiring, auth, limits, health, metrics, lifecycle. The
                  x402 protocol comes from r402; this crate adds none.
-config/          example configurations (later handoff)
-tests/           process-level tests (later handoff)
+  facilitator/tests/
+                 behaviour tests by topic plus shared socket helpers
+config/          example configurations
 tools/           python checks wired into the local gate and CI
 ```
 
@@ -67,7 +65,7 @@ r402 and is fuzzed there.
 ## Testing rules
 
 - Unit tests live inline in `#[cfg(test)]` modules next to the code.
-- Behaviour tests live in `tests/` per topic.
+- Behaviour tests live in `crates/facilitator/tests/` per topic.
 - Non-test code contains no `unwrap`/`expect`/`panic!`, indexing or
   slicing that can fail, no lossy `as` casts, no `unsafe`
   (`#![forbid(unsafe_code)]` in the crate root), no `async-trait`.

@@ -25,8 +25,7 @@ also fixes any new lints.
 
 - `#![forbid(unsafe_code)]` lives in the crate root. No `unwrap`, `expect`,
   `panic!`, fallible indexing or truncating `as` outside `#[cfg(test)]` and
-  `tests/`. `tools/census.py` counts panicking constructs but does not
-  enforce the forbid.
+  `tests/`; `tools/census.py` fails the gate on non-zero counts.
 - No decorative separator comments. Every public item is documented. The
   crate doc states scope and non-goals; the crate `README.md` is generated
   by `tools/readme.py`, never hand-written.
@@ -38,23 +37,14 @@ also fixes any new lints.
   bodies onto the wire.
 - Every collection reachable from the network is bounded. Every network
   call has a timeout. No lock is held across `.await`.
-- Integration tests bind only 127.0.0.1 ports 18600 through 18649; PR 2
-  owns 18650 through 18699. Prefer in-memory `Router::oneshot` tests when
-  no socket is needed. `#[allow]` needs a reason and panicking/cast lint
-  allows are never permitted outside test code.
+- Tests that bind sockets use 127.0.0.1 ports 18600–18649 for crate
+  tests and 18650–18699 for process-level chain tests. Prefer in-memory
+  `Router::oneshot` tests when no socket is needed. `#[allow]` needs a
+  reason and panicking/cast lint allows are never permitted outside test
+  code.
 - Protocol behaviour comes from r402. The product adds configuration,
   secrets, wiring, auth, limits, readiness, metrics, logs and lifecycle
   — nothing else. No protocol logic of its own.
-- Ledger TTLs come from the payment's validity window
-  (`Settlement::valid_until`), never from a constant.
-- `Settlement::prepare` sends nothing; `submit` returns a `Rejection` only
-  when the transaction certainly was not accepted by any node and cannot
-  land; an unknown outcome is a `Fault`.
-- The ledger records the transaction reference before anything is sent
-  (write-ahead); `observe` answers `NotYet` for a transaction the chain
-  does not know.
-- Code that holds a settlement reservation runs through `spawn_settle`
-  (or is otherwise driven to completion); never race or drop it.
 - The engine's `verify_timeout` is set from `settle.timeout` (one verify
   must fit inside the settle budget); it is not a configuration field.
 - Solana `[[network]].rpc` is exactly one entry: `r402_svm::rpc::RpcClient`
