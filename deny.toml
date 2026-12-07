@@ -1,0 +1,43 @@
+# cargo-deny configuration.
+#
+# Hooked into CI via the shared `qntx/workflows/ci-rust.yml` runner. Run
+# locally with:
+#
+#   cargo install cargo-deny --locked
+#   cargo deny check
+#
+
+[graph]
+all-features = true
+
+[advisories]
+db-path      = "$CARGO_HOME/advisory-dbs"
+db-urls      = ["https://github.com/RustSec/advisory-db"]
+yanked       = "deny"
+unmaintained = "all"
+unsound      = "all"
+ignore       = []
+
+[licenses]
+unused-allowed-license = "warn"
+allow                  = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-3.0", "Zlib", "CC0-1.0", "CDLA-Permissive-2.0"]
+confidence-threshold   = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards         = "deny"
+# The single git allowance exists because r402 is consumed as a git
+# dependency pinned to a full commit until r402 1.0 is on crates.io;
+# the cutover PR removes it.
+allow-wildcard-paths = true
+deny                 = []
+skip                 = []
+skip-tree            = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git      = "deny"
+allow-registry   = ["https://github.com/rust-lang/crates.io-index"]
+# r402 is the only git source: pinned to a full commit until r402 1.0
+# ships on crates.io; the cutover PR removes this entry.
+allow-git = ["https://github.com/qntx/r402"]

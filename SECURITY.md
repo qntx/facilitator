@@ -1,0 +1,108 @@
+# Security
+
+## Supported versions
+
+The 1.0 line is developed on the `next` branch as `1.0.0-alpha.N`
+pre-releases; only the latest pre-release receives security fixes until
+cutover. The 0.8 line on `main` is end-of-life and receives no fixes;
+the old tree stays reachable at tag `v0.8.0` for archaeology only.
+
+## Reporting a vulnerability
+
+Report privately through GitHub's private vulnerability reporting:
+[open a draft security advisory](https://github.com/qntx/facilitator/security/advisories/new).
+Only the maintainers can read it. Do not open a public issue, pull
+request, or discussion that describes the problem before a fix is
+released.
+
+Include the affected version or commit, the crate, and the shortest
+reproduction you have. A report is acknowledged in the advisory thread,
+the fix is developed in a private fork of that advisory, and the
+advisory is published, with credit unless you ask otherwise, when the
+fixed release is out.
+
+## Threat model and limits
+
+The facilitator is a long-running server that holds hot signing keys,
+serves the x402 facilitator endpoints over HTTP, and writes a durable
+settlement ledger. The protocol behaviour comes from r402; this product
+adds configuration, secrets, wiring, authentication, limits, readiness,
+metrics, logs and lifecycle.
+
+### Hot keys
+
+- Signing keys live in the configured sources (`[signer.*]`): a file or
+  an environment variable, loaded once at startup into `Secret`
+  (zeroize on drop, no `Display`, redacted `Debug`). Signer addresses are
+  derived at startup and logged at `info` — addresses only, never keys.
+- The key file must not be group- or world-readable (`mode & 0o077 != 0`
+  is fatal). On non-unix targets `kind = "file"` is refused at load
+  time.
+- Whoever can read the key source can sign transactions for the
+  configured accounts. Run the facilitator as a dedicated user and give
+  the key source to that user only.
+
+### TLS termination
+
+- The facilitator serves plain HTTP. TLS is terminated in front by a
+  reverse proxy or a sidecar; the listener must be bound to a loopback
+  or private interface and never exposed directly to the internet.
+- `server.listen` defaults to `127.0.0.1:8402`. An operator who changes
+  it to a public address without TLS exposes bearer tokens and request
+  bodies on the wire.
+
+### Metrics listener
+
+- `server.metrics_listen` serves `GET /metrics` (Prometheus text format)
+  with no authentication. It must be bound to a private interface or
+  loopback; an operator who exposes it leaks per-key request rates,
+  signer addresses and readiness state.
+- The metrics series carry only closed label sets: operation, network,
+  scheme, status, outcome, kind, reason, probe, component, signer (one
+  of the facilitator's own signer addresses). A request can carry an
+  arbitrary CAIP-2 network string; an unknown one maps to the fixed
+  label `other` so a caller cannot grow metric cardinality.
+
+### Ledger
+
+- The SQLite ledger is a single file on one host. Several processes on
+  the same host may share it; several hosts must not (network file
+  systems break SQLite's locking). The file holds settlement keys, lease
+  tokens, claimant keys, transaction references, payers and outcomes;
+  never payloads, signatures or signed transactions.
+- Whoever can write the file can make the facilitator refuse payments,
+  replay a forged outcome, or forget a recorded transaction and settle
+  that payment again. Give the file and its directory to the
+  facilitator's user only.
+- The ledger records the transaction reference before anything is sent
+  (write-ahead), so a crash after the send never loses a payment and no
+  payment is ever sent twice. The trade-off: a transaction that was
+  recorded but never sent answers `settlement_pending` until the payment
+  validity window ends.
+
+### Authentication and limits
+
+- `Authorization: Bearer <token>` is checked against the SHA-256 digests
+  of every enabled key with `subtle::ConstantTimeEq`; all digests are
+  compared (no early exit). A missing, non-bearer, or non-matching token
+  is `401`. `auth.required = false` is logged at `warn` at startup.
+- Per-key and per-client-IP rate limiting uses two bounded `governor`
+  token-bucket maps; a map at its bound refuses new keys with `429`
+  before the request reaches r402, so no ledger reservation can happen.
+- The `Idempotency-Key` header is never read, rewritten or removed by
+  the product.
+
+### Errors and logs
+
+- `Rejection` messages and `Fault` sources never carry RPC URLs, keys or
+  upstream bodies onto the wire. Logs are JSON via `tracing-subscriber`;
+  the types that hold payloads, signatures, tokens and RPC URLs have no
+  `Display` and a redacted `Debug`, so they are unloggable by
+  construction.
+
+### What is out of scope
+
+- The facilitator hosts no admin API, no settlement lookup, no discovery
+  hosting, no multi-tenant billing, no hosted key management, no hot
+  configuration reload, and no v1 protocol. Container, compose, systemd,
+  SBOM, soak and testnets are a later lane's scope.
