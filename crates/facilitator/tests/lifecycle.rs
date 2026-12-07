@@ -82,8 +82,7 @@ mod tests {
         HttpSettings {
             request_timeout: Duration::from_secs(1),
             max_body_bytes: 65_536,
-            auth_required: false,
-            allow_anonymous: true,
+            anonymous: true,
             keys: Vec::new(),
             ip_rate: NonZeroU32::new(1000).unwrap(),
             ip_prefix_v4: 32,

@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, to_bytes};
@@ -61,10 +61,8 @@ pub struct HttpSettings {
     pub request_timeout: Duration,
     /// Maximum buffered request body bytes.
     pub max_body_bytes: usize,
-    /// Whether bearer authentication is required.
-    pub auth_required: bool,
-    /// Whether anonymous access is allowed when authentication is not required.
-    pub allow_anonymous: bool,
+    /// Whether requests without an `Authorization` header may pass.
+    pub anonymous: bool,
     /// Configured authentication keys.
     pub keys: Vec<HttpKey>,
     /// Per-client-prefix requests per minute.
@@ -73,7 +71,9 @@ pub struct HttpSettings {
     pub ip_prefix_v4: u8,
     /// IPv6 prefix length.
     pub ip_prefix_v6: u8,
-    /// Maximum tracked client prefixes.
+    /// Maximum tracked client prefixes. The limiter is bounded by this value plus
+    /// entries belonging to requests in flight; stale entries become removable after
+    /// one GCRA emission interval.
     pub max_clients: usize,
     /// Trusted proxy hops for X-Forwarded-For selection.
     pub trusted_proxy_hops: u32,
@@ -89,8 +89,7 @@ impl From<&Config> for HttpSettings {
             request_timeout: config.server.request_timeout,
             max_body_bytes: usize::try_from(config.server.max_body_bytes.get())
                 .unwrap_or(usize::MAX),
-            auth_required: config.auth.required,
-            allow_anonymous: config.auth.allow_anonymous,
+            anonymous: !config.auth.required,
             keys: config.auth.key.iter().map(HttpKey::from).collect(),
             ip_rate: config.limits.ip_rate,
             ip_prefix_v4: config.limits.ip_prefix_v4,
@@ -150,7 +149,6 @@ struct KeyState {
 struct HttpInner {
     settings: HttpSettings,
     prefix_limiter: DefaultKeyedRateLimiter<IpAddr>,
-    seen_prefixes: Mutex<BTreeSet<IpAddr>>,
     keys: Vec<KeyState>,
 }
 
@@ -162,7 +160,6 @@ pub fn router(
 ) -> axum::Router {
     let inner = Arc::new(HttpInner {
         prefix_limiter: RateLimiter::keyed(Quota::per_minute(settings.ip_rate)),
-        seen_prefixes: Mutex::new(BTreeSet::new()),
         keys: settings
             .keys
             .iter()
@@ -217,6 +214,7 @@ pub fn router(
             .collect::<Vec<_>>();
         let mut allow_headers = r402::http::ALLOW_HEADERS.to_vec();
         allow_headers.push(header::AUTHORIZATION);
+        allow_headers.push(axum::http::HeaderName::from_static("idempotency-key"));
         app = app.layer(
             CorsLayer::new()
                 .allow_origin(origins)
@@ -229,10 +227,6 @@ pub fn router(
     app
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the middleware order is security-sensitive and kept linear"
-)]
 async fn protect(
     State(state): State<Arc<HttpInner>>,
     connect: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
@@ -241,146 +235,76 @@ async fn protect(
 ) -> Response {
     let started = Instant::now();
     let path = request.uri().path();
-    let operation = match path {
-        "/verify" => "verify",
-        "/settle" => "settle",
-        "/supported" => "supported",
-        _ => {
-            return complete(
-                operation_label(path),
-                "other",
-                "other",
-                "none",
-                refusal(StatusCode::NOT_FOUND, "not_found", None, None),
-                started,
-            );
-        }
+    let Some(operation) = operation(path) else {
+        let telemetry = RequestTelemetry::new("other", started);
+        return telemetry.refuse(Refusal::not_found());
     };
+    let mut telemetry = RequestTelemetry::new(operation, started);
     let peer = connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |extension| {
         extension.0.0.ip()
     });
     let client = client_prefix(request.headers(), peer, &state.settings);
-    if let Err(denial) = check_prefix(&state, client) {
-        let (error, reason, wait) = match denial {
-            PrefixDeny::RateLimited(wait) => ("rate_limited", RefusalReason::RateLimitedIp, wait),
-            PrefixDeny::ClientsFull => (
-                "clients_full",
-                RefusalReason::ClientsFull,
-                Duration::from_secs(1),
-            ),
-        };
-        return refuse(
-            operation,
-            "other",
-            "other",
-            "none",
-            StatusCode::TOO_MANY_REQUESTS,
-            error,
-            reason,
-            Some(wait),
-            started,
-        );
+    if let Err(refusal) = enforce_prefix(&state, client) {
+        return telemetry.refuse(refusal);
     }
-    let authorization = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_bearer);
-    let authenticated = match authorization {
-        Some(token) => authenticate(&state.keys, token),
-        None if !state.settings.auth_required && state.settings.allow_anonymous => Some(usize::MAX),
-        None => None,
+    let caller = match authenticate_request(&state, request.headers()) {
+        Ok(caller) => caller,
+        Err(refusal) => return telemetry.refuse(refusal),
     };
-    let Some(key_index) = authenticated else {
-        return refuse(
-            operation,
-            "other",
-            "other",
-            "none",
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            RefusalReason::Unauthorized,
-            None,
-            started,
-        );
-    };
-    let (key_id, key_state) = if key_index == usize::MAX {
-        ("anonymous", None)
-    } else {
-        let key = state.keys.get(key_index);
-        (key.map_or("none", |key| key.key.id.as_str()), key)
-    };
-    if let Some(key) = key_state
-        && let Err(negative) = key.limiter.check()
-    {
-        let clock = governor::clock::DefaultClock::default();
-        let wait = negative.wait_time_from(clock.now());
-        return refuse(
-            operation,
-            "other",
-            "other",
-            key_id,
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            RefusalReason::RateLimitedKey,
-            Some(wait),
-            started,
-        );
+    telemetry.key_id = caller.key_id().to_owned();
+    if let Err(refusal) = enforce_key_rate(&caller) {
+        return telemetry.refuse(refusal);
     }
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = to_bytes(body, state.settings.max_body_bytes).await else {
-        return refuse(
-            operation,
-            "other",
-            "other",
-            key_id,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            RefusalReason::PayloadTooLarge,
-            None,
-            started,
-        );
+    let (parts, bytes) = match read_body(request, state.settings.max_body_bytes).await {
+        Ok(body) => body,
+        Err(refusal) => return telemetry.refuse(refusal),
     };
-    let mut network_label = "other".to_owned();
-    let mut scheme_label = "other";
-    if matches!(operation, "verify" | "settle")
-        && let Ok(decoded) = PaymentRequest::from_json(&bytes)
-    {
-        let network = decoded.payment_requirements.network;
-        network_label =
-            metrics::network_label(&state.settings.networks, &network.to_string()).to_owned();
-        scheme_label = metrics::scheme_label(&decoded.payment_requirements.scheme.to_string());
-        if key_index != usize::MAX
-            && let Some(key) = key_state
-            && !key
-                .key
-                .networks
-                .iter()
-                .any(|pattern| pattern.matches(&network))
-        {
-            return refuse(
-                operation,
-                &network_label,
-                scheme_label,
-                key_id,
-                StatusCode::FORBIDDEN,
-                "forbidden_network",
-                RefusalReason::ForbiddenNetwork,
-                None,
-                started,
-            );
-        }
+    if let Err(refusal) = authorize_payment(&state, &caller, &bytes, &mut telemetry) {
+        return telemetry.refuse(refusal);
     }
     let rebuilt = Request::from_parts(parts, Body::from(bytes));
     let response = next.run(rebuilt).await;
-    complete(
-        operation,
-        &network_label,
-        scheme_label,
-        key_id,
-        response,
-        started,
-    )
+    telemetry.complete(response)
+}
+
+fn operation(path: &str) -> Option<&'static str> {
+    match path {
+        "/verify" => Some("verify"),
+        "/settle" => Some("settle"),
+        "/supported" => Some("supported"),
+        _ => None,
+    }
+}
+
+enum Caller<'a> {
+    Key(&'a KeyState),
+    Anonymous,
+}
+
+impl Caller<'_> {
+    const fn key_id(&self) -> &str {
+        match self {
+            Self::Key(key) => key.key.id.as_str(),
+            Self::Anonymous => "anonymous",
+        }
+    }
+}
+
+enum Authorization<'a> {
+    Absent,
+    Bearer(&'a str),
+    Malformed,
+}
+
+fn authorization(headers: &HeaderMap) -> Authorization<'_> {
+    let Some(value) = headers.get(header::AUTHORIZATION) else {
+        return Authorization::Absent;
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(parse_bearer)
+        .map_or(Authorization::Malformed, Authorization::Bearer)
 }
 
 fn parse_bearer(value: &str) -> Option<&str> {
@@ -389,46 +313,96 @@ fn parse_bearer(value: &str) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
-fn authenticate(keys: &[KeyState], token: &str) -> Option<usize> {
+fn authenticate_request<'a>(
+    state: &'a HttpInner,
+    headers: &HeaderMap,
+) -> Result<Caller<'a>, Refusal> {
+    match authorization(headers) {
+        Authorization::Bearer(token) => authenticate(&state.keys, token)
+            .map(Caller::Key)
+            .ok_or_else(Refusal::unauthorized),
+        Authorization::Absent if state.settings.anonymous => Ok(Caller::Anonymous),
+        Authorization::Absent | Authorization::Malformed => Err(Refusal::unauthorized()),
+    }
+}
+
+fn authenticate<'a>(keys: &'a [KeyState], token: &str) -> Option<&'a KeyState> {
     let digest = sha2::Sha256::digest(token.as_bytes());
-    let mut selected = usize::MAX;
-    for (index, key) in keys.iter().enumerate() {
-        if key.key.enabled {
-            let choice = digest.ct_eq(&key.key.sha256);
-            if bool::from(choice) {
-                selected = index;
-            }
+    let mut selected = None;
+    for key in keys {
+        if key.key.enabled && bool::from(digest.ct_eq(&key.key.sha256)) {
+            selected = Some(key);
         }
     }
-    (selected != usize::MAX).then_some(selected)
+    selected
 }
 
-enum PrefixDeny {
-    RateLimited(Duration),
-    ClientsFull,
+fn enforce_key_rate(caller: &Caller<'_>) -> Result<(), Refusal> {
+    let Caller::Key(key) = caller else {
+        return Ok(());
+    };
+    key.limiter.check().map_err(|negative| {
+        let clock = governor::clock::DefaultClock::default();
+        Refusal::rate_limited(
+            negative.wait_time_from(clock.now()),
+            RefusalReason::RateLimitedKey,
+        )
+    })
 }
 
-fn check_prefix(state: &HttpInner, client: IpAddr) -> Result<(), PrefixDeny> {
-    let mut seen = state
-        .seen_prefixes
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let unseen = !seen.contains(&client);
-    if unseen && state.prefix_limiter.len() >= state.settings.max_clients {
+fn enforce_prefix(state: &HttpInner, client: IpAddr) -> Result<(), Refusal> {
+    if state.prefix_limiter.len() >= state.settings.max_clients {
         state.prefix_limiter.retain_recent();
-        seen.clear();
         if state.prefix_limiter.len() >= state.settings.max_clients {
-            return Err(PrefixDeny::ClientsFull);
+            return Err(Refusal::clients_full());
         }
     }
-    if unseen {
-        seen.insert(client);
-    }
-    drop(seen);
     state.prefix_limiter.check_key(&client).map_err(|negative| {
         let clock = governor::clock::DefaultClock::default();
-        PrefixDeny::RateLimited(negative.wait_time_from(clock.now()))
+        Refusal::rate_limited(
+            negative.wait_time_from(clock.now()),
+            RefusalReason::RateLimitedIp,
+        )
     })
+}
+
+async fn read_body(
+    request: Request,
+    limit: usize,
+) -> Result<(axum::http::request::Parts, axum::body::Bytes), Refusal> {
+    let (parts, body) = request.into_parts();
+    let bytes = to_bytes(body, limit)
+        .await
+        .map_err(|_| Refusal::payload_too_large())?;
+    Ok((parts, bytes))
+}
+
+fn authorize_payment(
+    state: &HttpInner,
+    caller: &Caller<'_>,
+    bytes: &[u8],
+    telemetry: &mut RequestTelemetry,
+) -> Result<(), Refusal> {
+    if !matches!(telemetry.operation, "verify" | "settle") {
+        return Ok(());
+    }
+    let Ok(decoded) = PaymentRequest::from_json(bytes) else {
+        return Ok(());
+    };
+    let network = decoded.payment_requirements.network;
+    metrics::network_label(&state.settings.networks, &network.to_string())
+        .clone_into(&mut telemetry.network);
+    telemetry.scheme = metrics::scheme_label(&decoded.payment_requirements.scheme.to_string());
+    if let Caller::Key(key) = caller
+        && !key
+            .key
+            .networks
+            .iter()
+            .any(|pattern| pattern.matches(&network))
+    {
+        return Err(Refusal::forbidden_network());
+    }
+    Ok(())
 }
 
 fn client_prefix(headers: &HeaderMap, peer: IpAddr, settings: &HttpSettings) -> IpAddr {
@@ -474,90 +448,145 @@ fn mask_ip(ip: IpAddr, v4_prefix: u8, v6_prefix: u8) -> IpAddr {
     }
 }
 
-fn refusal(
+#[derive(Clone, Copy, Debug)]
+struct Refusal {
     status: StatusCode,
-    error: &str,
-    retry_after: Option<Duration>,
+    error: &'static str,
     reason: Option<RefusalReason>,
-) -> Response {
-    if let Some(reason) = reason {
-        ::metrics::counter!(metrics::REFUSALS_TOTAL, "reason" => reason.as_str()).increment(1);
-    }
-    let mut response = (status, axum::Json(serde_json::json!({"error":error}))).into_response();
-    if status == StatusCode::UNAUTHORIZED {
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    }
-    if let Some(wait) = retry_after {
-        let seconds = wait
-            .as_secs()
-            .saturating_add(u64::from(wait.subsec_nanos() > 0))
-            .max(1);
-        if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
-            response.headers_mut().insert(header::RETRY_AFTER, value);
+    retry_after: Option<Duration>,
+}
+
+impl Refusal {
+    const fn not_found() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            error: "not_found",
+            reason: None,
+            retry_after: None,
         }
     }
-    response
-}
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "refusal construction needs the request telemetry context"
-)]
-fn refuse(
-    operation: &str,
-    network: &str,
-    scheme: &str,
-    key_id: &str,
-    status: StatusCode,
-    error: &str,
-    reason: RefusalReason,
-    retry_after: Option<Duration>,
-    started: Instant,
-) -> Response {
-    let response = refusal(status, error, retry_after, Some(reason));
-    complete(operation, network, scheme, key_id, response, started)
-}
+    const fn unauthorized() -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            error: "unauthorized",
+            reason: Some(RefusalReason::Unauthorized),
+            retry_after: None,
+        }
+    }
 
-fn operation_label(path: &str) -> &'static str {
-    match path {
-        "/verify" => "verify",
-        "/settle" => "settle",
-        "/supported" => "supported",
-        _ => "other",
+    const fn forbidden_network() -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            error: "forbidden_network",
+            reason: Some(RefusalReason::ForbiddenNetwork),
+            retry_after: None,
+        }
+    }
+
+    const fn payload_too_large() -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            error: "payload_too_large",
+            reason: Some(RefusalReason::PayloadTooLarge),
+            retry_after: None,
+        }
+    }
+
+    const fn rate_limited(retry_after: Duration, reason: RefusalReason) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            error: "rate_limited",
+            reason: Some(reason),
+            retry_after: Some(retry_after),
+        }
+    }
+
+    const fn clients_full() -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            error: "clients_full",
+            reason: Some(RefusalReason::ClientsFull),
+            retry_after: Some(Duration::from_secs(1)),
+        }
+    }
+
+    fn response(self) -> Response {
+        let mut response = (
+            self.status,
+            axum::Json(serde_json::json!({"error": self.error})),
+        )
+            .into_response();
+        if self.status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(wait) = self.retry_after {
+            let seconds = wait
+                .as_secs()
+                .saturating_add(u64::from(wait.subsec_nanos() > 0))
+                .max(1);
+            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+        }
+        response
     }
 }
 
-fn complete(
-    operation: &str,
-    network: &str,
-    scheme: &str,
-    key_id: &str,
-    response: Response,
+struct RequestTelemetry {
+    operation: &'static str,
+    network: String,
+    scheme: &'static str,
+    key_id: String,
     started: Instant,
-) -> Response {
-    let status = response.status().as_u16();
-    let status_label = metrics::status_label(status);
-    let duration = started.elapsed();
-    ::metrics::counter!(
-        metrics::REQUESTS_TOTAL,
-        "operation" => operation.to_owned(),
-        "network" => network.to_owned(),
-        "scheme" => scheme.to_owned(),
-        "status" => status_label
-    )
-    .increment(1);
-    ::metrics::histogram!(metrics::REQUEST_DURATION_SECONDS, "operation" => operation.to_owned())
+}
+
+impl RequestTelemetry {
+    fn new(operation: &'static str, started: Instant) -> Self {
+        Self {
+            operation,
+            network: "other".to_owned(),
+            scheme: "other",
+            key_id: "none".to_owned(),
+            started,
+        }
+    }
+
+    fn refuse(&self, refusal: Refusal) -> Response {
+        if let Some(reason) = refusal.reason {
+            ::metrics::counter!(metrics::REFUSALS_TOTAL, "reason" => reason.as_str()).increment(1);
+        }
+        self.complete(refusal.response())
+    }
+
+    fn complete(&self, response: Response) -> Response {
+        let status = response.status().as_u16();
+        let status_label = metrics::status_label(status);
+        let duration = self.started.elapsed();
+        ::metrics::counter!(
+            metrics::REQUESTS_TOTAL,
+            "operation" => self.operation.to_owned(),
+            "network" => self.network.clone(),
+            "scheme" => self.scheme.to_owned(),
+            "status" => status_label
+        )
+        .increment(1);
+        ::metrics::histogram!(
+            metrics::REQUEST_DURATION_SECONDS,
+            "operation" => self.operation.to_owned()
+        )
         .record(duration.as_secs_f64());
-    tracing::info!(
-        operation,
-        network,
-        scheme,
-        key_id,
-        status,
-        duration_ms = duration.as_millis(),
-        "request"
-    );
-    response
+        tracing::info!(
+            operation = self.operation,
+            network = self.network.as_str(),
+            scheme = self.scheme,
+            key_id = self.key_id.as_str(),
+            status,
+            duration_ms = duration.as_millis(),
+            "request"
+        );
+        response
+    }
 }

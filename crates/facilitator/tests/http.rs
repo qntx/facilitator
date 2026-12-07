@@ -78,8 +78,7 @@ mod tests {
         HttpSettings {
             request_timeout: Duration::from_secs(2),
             max_body_bytes: 65_536,
-            auth_required: true,
-            allow_anonymous: false,
+            anonymous: false,
             keys: vec![HttpKey {
                 id: "key".to_owned(),
                 sha256: digest("token"),
@@ -237,14 +236,23 @@ mod tests {
     #[tokio::test]
     async fn anonymous_access_and_supported_auth() {
         let mut anonymous = settings();
-        anonymous.auth_required = false;
-        anonymous.allow_anonymous = true;
+        anonymous.anonymous = true;
         let router = app(anonymous);
         let (status, _, _) = response(router.clone(), request("/verify", payment(), None)).await;
         assert_eq!(status, StatusCode::OK);
         let (status, _, _) =
             response(router.clone(), request("/verify", payment(), Some("wrong"))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let malformed = Request::builder()
+            .method("POST")
+            .uri("/verify")
+            .header("authorization", "not-a-bearer-token")
+            .body(Body::from(payment()))
+            .unwrap();
+        assert_eq!(
+            response(router.clone(), malformed).await.0,
+            StatusCode::UNAUTHORIZED
+        );
 
         let supported = Request::builder()
             .method("GET")
@@ -253,6 +261,45 @@ mod tests {
             .unwrap();
         let (status, _, _) = response(app(settings()), supported).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn cors_is_absent_unless_configured_and_scoped_to_configured_origins() {
+        fn preflight(origin: &str) -> Request<Body> {
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/settle")
+                .header("origin", origin)
+                .header("access-control-request-method", "POST")
+                .header(
+                    "access-control-request-headers",
+                    "authorization,idempotency-key",
+                )
+                .body(Body::empty())
+                .unwrap()
+        }
+
+        let (_, headers, _) = response(app(settings()), preflight("https://buyer.example")).await;
+        assert!(!headers.contains_key("access-control-allow-origin"));
+
+        let mut cors = settings();
+        cors.cors_origins = vec!["https://buyer.example".to_owned()];
+        let router = app(cors);
+        let (_, headers, _) = response(router.clone(), preflight("https://buyer.example")).await;
+        assert_eq!(
+            headers.get("access-control-allow-origin").unwrap(),
+            "https://buyer.example"
+        );
+        let allowed = headers
+            .get("access-control-allow-headers")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(allowed.contains("authorization"));
+        assert!(allowed.contains("idempotency-key"));
+        let (_, headers, _) = response(router, preflight("https://other.example")).await;
+        assert!(!headers.contains_key("access-control-allow-origin"));
     }
 
     #[tokio::test]
@@ -439,6 +486,7 @@ mod tests {
     async fn client_map_bound_refuses_clients_full() {
         let mut bounded = settings();
         bounded.max_clients = 1;
+        bounded.ip_rate = NonZeroU32::new(1).unwrap();
         let router = app(bounded);
         let first = request_from(
             "/verify",
