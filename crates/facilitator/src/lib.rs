@@ -68,7 +68,7 @@
 //! schemes = ["exact"]
 //! signers = ["evm-hot"]
 //! rpc = [{ url_env = "BASE_RPC_URL" }, { url_file = "/run/secrets/base-rpc" }]
-//! rpc_timeout = "5s"
+//! rpc_timeout = "2s"
 //!
 //! [network.evm]                      # exactly matching the network namespace
 //! confirmations = 1
@@ -83,7 +83,7 @@
 //! schemes = ["exact"]
 //! signers = ["svm-hot"]
 //! rpc = [{ url_env = "SOLANA_RPC_URL_1" }, { url_env = "SOLANA_RPC_URL_2" }]
-//! rpc_timeout = "5s"
+//! rpc_timeout = "2s"
 //!
 //! [network.svm]
 //! commitment = "confirmed"           # processed, confirmed or finalized

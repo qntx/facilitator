@@ -21,7 +21,6 @@ The TOML schema is parsed into typed values before cross-field validation:
 [server]
 listen = "127.0.0.1:8402"          # FACILITATOR_LISTEN overrides
 metrics_listen = "127.0.0.1:9402"  # FACILITATOR_METRICS_LISTEN overrides
-max_body_bytes = 65536             # nonzero, at most r402's JSON bound
 request_timeout = "30s"            # one-term duration: ms, s, m or h
 
 [settle]
@@ -55,8 +54,9 @@ ip_prefix_v6 = 64                  # 0..=128
 max_clients = 65536
 trusted_proxy_hops = 0
 
-[limits.svm.ata_sponsorship]
-enabled = false
+[limits.svm.ata_sponsorship]      # optional; presence enables sponsorship
+max_per_payer_per_day = 3
+path = "/var/lib/facilitator/sponsorship.db"
 
 [cors]                             # optional; absent means no CORS middleware
 origins = ["https://app.example"]
@@ -70,7 +70,7 @@ id = "eip155:8453"                 # CAIP-2; eip155 or solana only
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "BASE_RPC_URL" }, { url_file = "/run/secrets/base-rpc" }]
-rpc_timeout = "5s"
+rpc_timeout = "2s"
 
 [network.evm]                      # exactly matching the network namespace
 confirmations = 1
@@ -84,8 +84,8 @@ min_native_balance = "10000000000000000"
 id = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 schemes = ["exact"]
 signers = ["svm-hot"]
-rpc = [{ url_env = "SOLANA_RPC_URL" }]  # exactly one endpoint
-rpc_timeout = "5s"
+rpc = [{ url_env = "SOLANA_RPC_URL_1" }, { url_env = "SOLANA_RPC_URL_2" }]
+rpc_timeout = "2s"
 
 [network.svm]
 commitment = "confirmed"           # processed, confirmed or finalized
@@ -117,14 +117,16 @@ as the memory ledger.
 
 r402 serves `POST /verify`, `POST /settle` and `GET /supported`. Product
 middleware first returns 404 for every other x402-router path, including r402's
-internal `/health`, then applies the client-prefix limiter, bearer
-authentication, the per-key limiter, the bounded body read, payment network
-authorization and forwarding with headers unchanged. A present but malformed or
+internal `/health`, then applies the client-prefix limiter and bearer
+authentication before forwarding headers and body unchanged. Decoded
+verify/settle calls then pass r402's authorisation hook, which enforces each
+key's network scope before spending that key's per-minute allowance. A present but malformed or
 non-matching `Authorization` header is always 401; only an absent header may be
 anonymous when anonymous access is active. Refusals are JSON objects with one of
-`unauthorized`, `forbidden_network`, `payload_too_large`, `rate_limited` or
-`clients_full`; 401 responses carry `WWW-Authenticate: Bearer` and 429 responses
-carry `Retry-After`. The client-prefix map is compacted when it reaches
+`unauthorized`, `rate_limited` or `clients_full`; key-scope and key-rate
+denials use r402's verify/settle response shapes. 401 responses carry
+`WWW-Authenticate: Bearer` and 429 responses carry `Retry-After` when the wait
+is known. The client-prefix map is compacted when it reaches
 `limits.max_clients` and remains bounded by that value plus entries inserted by
 concurrent requests already in flight. `GET /healthz` always answers while the
 process runs and `GET /readyz` exposes the readiness snapshot. Unknown paths are
@@ -146,11 +148,11 @@ one.
 
 # External additions this product waits for
 
-r402's provider traits do not yet expose chain identity, native balances or
-genesis hashes, so this crate implements those read-only startup probes in
-`probe.rs`. Hosted discovery, testnet fixtures, containers, compose/systemd
-units, SBOM generation and soak packaging belong to r402 or packaging outside
-this crate.
+r402 has ordered RPC failover but no endpoint weights. `/supported` is not
+charged to per-key limits, and r402 denial responses cannot carry a machine
+`Retry-After` value (the product adds the header outside the body). Hosted
+discovery, testnet fixtures, containers, compose/systemd units, SBOM
+generation and soak packaging belong to r402 or packaging outside this crate.
 
 ## License
 

@@ -58,10 +58,10 @@ metrics, logs and lifecycle.
   loopback; an operator who exposes it leaks request and refusal rates,
   operation timings, signer balances and addresses, readiness state, and ATA sponsorship decision counts.
 - The metrics series carry only closed label sets: operation, network,
-  scheme, status, outcome, kind, reason, probe, component, signer (one
-  of the facilitator's own signer addresses). A request can carry an
-  arbitrary CAIP-2 network string; an unknown one maps to the fixed
-  label `none` when no registration served it, so a caller cannot grow metric cardinality beyond the configured networks.
+  scheme, outcome, kind, reason, probe, component, decision, state, source and
+  signer (one of the facilitator's own signer addresses). Network labels are
+  configured networks or the fixed value `none`, so a caller cannot grow
+  metric cardinality beyond the configured networks.
 
 ### Ledger
 
