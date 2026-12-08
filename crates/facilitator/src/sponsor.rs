@@ -90,33 +90,30 @@ impl SponsorStore {
         max_payers_per_day: u32,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, SponsorStoreError> {
-        let connection = match rusqlite::Connection::open(path) {
-            Ok(mut connection) => {
-                connection
-                    .busy_timeout(BUSY_TIMEOUT)
-                    .map_err(|_| SponsorStoreError::Open)?;
-                let mode: String = connection
-                    .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
-                    .map_err(|_| SponsorStoreError::Open)?;
-                if !mode.eq_ignore_ascii_case("wal") {
-                    return Err(SponsorStoreError::Open);
-                }
-                connection
-                    .pragma_update(None, "synchronous", "FULL")
-                    .map_err(|_| SponsorStoreError::Open)?;
-                initialise(&mut connection)?;
-                connection
+        let connection = if let Ok(mut connection) = rusqlite::Connection::open(path) {
+            connection
+                .busy_timeout(BUSY_TIMEOUT)
+                .map_err(|_| SponsorStoreError::Open)?;
+            let mode: String = connection
+                .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+                .map_err(|_| SponsorStoreError::Open)?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                return Err(SponsorStoreError::Open);
             }
-            Err(_) => {
-                let connection =
-                    rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                        .map_err(|_| SponsorStoreError::Open)?;
-                connection
-                    .busy_timeout(BUSY_TIMEOUT)
+            connection
+                .pragma_update(None, "synchronous", "FULL")
+                .map_err(|_| SponsorStoreError::Open)?;
+            initialise(&mut connection)?;
+            connection
+        } else {
+            let connection =
+                rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                     .map_err(|_| SponsorStoreError::Open)?;
-                validate_readonly(&connection)?;
-                connection
-            }
+            connection
+                .busy_timeout(BUSY_TIMEOUT)
+                .map_err(|_| SponsorStoreError::Open)?;
+            validate_readonly(&connection)?;
+            connection
         };
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -228,7 +225,13 @@ impl r402::svm::sponsor::SponsorBudget for SponsorStore {
             let accounts = u32::try_from(accounts).map_err(|_| charge_fault())?;
             tokio::task::spawn_blocking(move || {
                 charge_blocking(
-                    connection, clock, network, payer, accounts, limit, max_payers,
+                    &connection,
+                    &clock,
+                    &network,
+                    &payer,
+                    accounts,
+                    limit,
+                    max_payers,
                 )
             })
             .await
@@ -242,15 +245,35 @@ impl r402::svm::sponsor::SponsorBudget for SponsorStore {
     reason = "the blocking charge owns every input across the spawn boundary"
 )]
 fn charge_blocking(
-    connection: Arc<Mutex<rusqlite::Connection>>,
-    clock: Arc<dyn Clock>,
-    network: String,
-    payer: Vec<u8>,
+    connection: &Arc<Mutex<rusqlite::Connection>>,
+    clock: &Arc<dyn Clock>,
+    network: &str,
+    payer: &[u8],
     accounts: u32,
     limit: u32,
     max_payers: u32,
 ) -> Result<bool, Fault> {
-    let mut connection = connection.lock().map_err(|_| charge_fault())?;
+    let mut guard = connection.lock().map_err(|_| charge_fault())?;
+    let granted = charge_transaction(
+        &mut guard, clock, network, payer, accounts, limit, max_payers,
+    )?;
+    drop(guard);
+    Ok(granted)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the atomic charge needs every independent input"
+)]
+fn charge_transaction(
+    connection: &mut rusqlite::Connection,
+    clock: &Arc<dyn Clock>,
+    network: &str,
+    payer: &[u8],
+    accounts: u32,
+    limit: u32,
+    max_payers: u32,
+) -> Result<bool, Fault> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| charge_fault())?;

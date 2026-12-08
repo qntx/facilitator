@@ -46,7 +46,7 @@ impl NetworkRpc {
 
     /// Number of configured endpoints represented by this value.
     #[must_use]
-    pub fn endpoint_count(&self) -> usize {
+    pub const fn endpoint_count(&self) -> usize {
         match self {
             Self::Evm { endpoints, .. } => endpoints.len(),
             Self::Svm { endpoints, .. } => endpoints.len(),
@@ -77,6 +77,13 @@ pub enum RpcLoadError {
     },
 }
 
+const fn invalid_endpoint(network_index: usize, rpc_index: usize) -> RpcLoadError {
+    RpcLoadError::Invalid {
+        network_index,
+        rpc_index,
+    }
+}
+
 /// Loads every RPC endpoint secret and parses it with the family-specific r402 type.
 ///
 /// # Errors
@@ -104,23 +111,13 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Vec<NetworkRpc>, RpcLoadEr
                 })?;
             match network.family {
                 crate::config::Family::Evm(_) => {
-                    let endpoint =
-                        r402::evm::rpc::RpcEndpoint::parse(secret.as_str()).map_err(|_| {
-                            RpcLoadError::Invalid {
-                                network_index,
-                                rpc_index,
-                            }
-                        })?;
+                    let endpoint = r402::evm::rpc::RpcEndpoint::parse(secret.as_str())
+                        .map_err(|_| invalid_endpoint(network_index, rpc_index))?;
                     evm_endpoints.push(EvmRpcEndpoint { endpoint });
                 }
                 crate::config::Family::Svm(_) => {
-                    let endpoint =
-                        r402::svm::rpc::RpcEndpoint::parse(secret.as_str()).map_err(|_| {
-                            RpcLoadError::Invalid {
-                                network_index,
-                                rpc_index,
-                            }
-                        })?;
+                    let endpoint = r402::svm::rpc::RpcEndpoint::parse(secret.as_str())
+                        .map_err(|_| invalid_endpoint(network_index, rpc_index))?;
                     svm_endpoints.push(endpoint);
                 }
             }

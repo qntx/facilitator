@@ -6,7 +6,7 @@ use r402::core::network::Network;
 
 use crate::ready::{Check, NetworkProbe, NetworkStatus, SignerStatus};
 
-fn check(fault: &Fault) -> Check {
+const fn check(fault: &Fault) -> Check {
     match fault.kind() {
         FaultKind::ChainIdentity => Check::Mismatch,
         FaultKind::Timeout => Check::Timeout,
@@ -106,7 +106,7 @@ pub struct SvmNetworkProbe {
 impl SvmNetworkProbe {
     /// Creates one Solana network probe from already constructed clients.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         network: Network,
         endpoints: Vec<r402::svm::rpc::RpcClient>,
         main: std::sync::Arc<r402::svm::rpc::RpcClient>,

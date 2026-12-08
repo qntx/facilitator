@@ -137,7 +137,7 @@ fn evm_rpc_config(timeout: Duration) -> r402::evm::rpc::RpcConfig {
     }
 }
 
-fn svm_rpc_config(timeout: Duration) -> r402::svm::rpc::RpcConfig {
+const fn svm_rpc_config(timeout: Duration) -> r402::svm::rpc::RpcConfig {
     r402::svm::rpc::RpcConfig {
         timeout,
         read_retries: 2,
@@ -420,7 +420,7 @@ fn build_svm(
         Arc::<r402::svm::rpc::RpcClient>::clone(&client),
         signers,
     ));
-    let provider: Arc<dyn r402::svm::provider::Provider> = client.clone();
+    let provider: Arc<dyn r402::svm::provider::Provider> = client;
     let mut mechanism = r402::svm::facilitator::ExactSvmFacilitator::new(
         network.id.clone(),
         provider,

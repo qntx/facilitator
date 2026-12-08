@@ -2,6 +2,15 @@
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::missing_assert_message,
+        clippy::too_many_lines,
+        clippy::assert_is_empty,
+        reason = "tests use concise panic-driven assertions and fixtures"
+    )]
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;

@@ -325,18 +325,15 @@ async fn protect(
             Some(reason),
         );
     }
-    let caller = match authenticate_request(&state, request.headers()) {
-        Ok(caller) => caller,
-        Err(()) => {
-            return refuse(
-                operation,
-                "none",
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                None,
-                Some(RefusalReason::Unauthorized),
-            );
-        }
+    let Ok(caller) = authenticate_request(&state, request.headers()) else {
+        return refuse(
+            operation,
+            "none",
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            None,
+            Some(RefusalReason::Unauthorized),
+        );
     };
     let key_id = caller.key_id(&state).to_owned();
     request.extensions_mut().insert(caller.clone());

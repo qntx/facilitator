@@ -28,7 +28,7 @@ mod tests {
             _ => serde_json::json!(null),
         };
         ResponseJson(
-            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or(serde_json::json!(1)),"result":result}),
+            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or_else(|| serde_json::json!(1)),"result":result}),
         )
     }
 
@@ -40,7 +40,7 @@ mod tests {
             _ => serde_json::json!(null),
         };
         ResponseJson(
-            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or(serde_json::json!(1)),"result":result}),
+            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or_else(|| serde_json::json!(1)),"result":result}),
         )
     }
 

@@ -127,18 +127,18 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
         if let Some(sponsorship) = &config.limits.svm.ata_sponsorship {
             let clock: std::sync::Arc<dyn r402::core::time::Clock> =
                 std::sync::Arc::new(r402::http::runtime::SystemClock);
-            match crate::sponsor::SponsorStore::open(
+            if crate::sponsor::SponsorStore::open(
                 &sponsorship.path,
                 sponsorship.max_per_payer_per_day,
                 clock,
-            ) {
-                Ok(_) => output.push("sponsorship store: ok\n".to_owned()),
-                Err(_) => {
-                    output.push("sponsorship store: failed\n".to_owned());
-                    print_stdout(&output.concat())?;
-                    return Err(CliError::ProbeFailed);
-                }
+            )
+            .is_err()
+            {
+                output.push("sponsorship store: failed\n".to_owned());
+                print_stdout(&output.concat())?;
+                return Err(CliError::ProbeFailed);
             }
+            output.push("sponsorship store: ok\n".to_owned());
         }
         let wired = crate::wiring::build(
             &config,
@@ -183,7 +183,7 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            let endpoints = network
+            let endpoint_text = network
                 .endpoints
                 .iter()
                 .map(|endpoint| endpoint.as_str())
@@ -191,7 +191,7 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
                 .join(",");
             output.push(format!(
                 "network {}: chain={} endpoints={} {}\n",
-                network.id, chain, endpoints, signer_text
+                network.id, chain, endpoint_text, signer_text
             ));
         }
         if failed {

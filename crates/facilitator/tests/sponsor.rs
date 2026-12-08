@@ -2,6 +2,18 @@
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::missing_assert_message,
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::shadow_unrelated,
+        clippy::items_after_statements,
+        reason = "tests use concise panic-driven assertions and fixtures"
+    )]
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::Duration;
