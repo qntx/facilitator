@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use facilitator::metrics::{
@@ -15,8 +17,10 @@ mod tests {
     use r402::core::error::FaultKind;
     use r402::core::network::NetworkPattern;
     use r402::core::settlement::LedgerStats;
-    use r402::facilitator::{Finished, Observer as _, Operation, Outcome};
+    use r402::facilitator::{FacilitatorBuilder, Finished, Observer as _, Operation, Outcome};
     use r402::svm::sponsor::{SponsorObserver as _, Sponsorship};
+    use r402_testkit::fake::{ChainScript, FakeMechanism, ObserveStep, request as fake_request};
+    use tower::ServiceExt as _;
 
     #[test]
     fn renders_the_complete_series_set_with_closed_labels() {
@@ -67,6 +71,13 @@ mod tests {
                 FaultKind::Randomness,
                 FaultKind::ChainIdentity,
             ] {
+                observer.finished(&Finished {
+                    operation: Operation::Settle,
+                    scheme: Some(&scheme),
+                    network: Some(&network),
+                    outcome: Outcome::Fault(kind),
+                    duration: Duration::from_millis(1),
+                });
                 assert!(!fault_kind_label(kind).is_empty());
             }
             assert_eq!(operation_label(Operation::Supported), "supported");
@@ -131,6 +142,12 @@ mod tests {
             "outcome=\"abandoned\"",
             "outcome=\"fault\"",
             "kind=\"network\"",
+            "kind=\"chain_identity\"",
+            "kind=\"randomness\"",
+            "kind=\"task\"",
+            "kind=\"timeout\"",
+            "kind=\"ledger_full\"",
+            "kind=\"ledger\"",
             "source=\"probe\"",
             "source=\"sweep\"",
             "source=\"stats\"",
@@ -154,5 +171,83 @@ mod tests {
         }
         assert!(!rendered.contains("payload_too_large"), "{rendered}");
         assert!(!rendered.contains("status=\"200\""), "{rendered}");
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn real_engine_settle_renders_observer_and_in_flight_series() {
+        let handle = PrometheusBuilder::new()
+            .set_buckets_for_metric(
+                Matcher::Full(OPERATION_DURATION_SECONDS.to_owned()),
+                &[0.1, 1.0],
+            )
+            .unwrap()
+            .install_recorder()
+            .unwrap();
+        fm::describe();
+        let clock: Arc<dyn r402::core::time::Clock> = Arc::new(r402::http::runtime::SystemClock);
+        let ledger = Arc::new(r402::core::ledger::MemoryLedger::new(8, Arc::clone(&clock)));
+        let mechanism = FakeMechanism::new(BTreeMap::from([(
+            "metrics-life".to_owned(),
+            ChainScript::send(&[ObserveStep::Confirmed]),
+        )]))
+        .unwrap();
+        let engine = FacilitatorBuilder::new(
+            r402::facilitator::Runtime {
+                clock,
+                sleeper: Arc::new(r402::http::runtime::TokioRuntime),
+                spawn: Arc::new(r402::http::runtime::TokioRuntime),
+            },
+            ledger,
+        )
+        .config(r402::facilitator::Config {
+            settle_timeout: Duration::from_secs(2),
+            verify_timeout: Duration::from_secs(2),
+            backoff: r402::core::settle::Backoff {
+                initial: Duration::from_millis(1),
+                max: Duration::from_millis(2),
+            },
+            max_in_flight: 4,
+        })
+        .register(
+            [NetworkPattern::Exact("fake:1".parse().unwrap())],
+            Arc::new(mechanism),
+        )
+        .observer(Arc::new(MetricsObserver))
+        .build()
+        .unwrap();
+        let request = fake_request(
+            "metrics-life",
+            r402::core::time::UnixTime::from_secs(4_000_000_000),
+        )
+        .unwrap();
+        let reply = engine.settle(request, None).await;
+        assert!(reply.body.success, "{reply:?}");
+        let response = fm::router(handle, engine)
+            .oneshot(
+                axum::http::Request::get("/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let rendered = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            rendered.contains(
+                "facilitator_requests_total{operation=\"settle\",network=\"fake:1\",scheme=\"fake\",outcome=\"accepted\"} 1"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "facilitator_operation_duration_seconds_count{operation=\"settle\",network=\"fake:1\"} 1"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("facilitator_in_flight{operation=\"settle\"} 0"),
+            "{rendered}"
+        );
     }
 }
