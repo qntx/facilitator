@@ -39,6 +39,9 @@ mod tests {
 
     static SVM_LOCK: Mutex<()> = Mutex::const_new(());
 
+    // 18_667 is the validator's RPC pubsub port (RPC_PORT + 1).
+    const FAILOVER_FORWARDER_PORT: u16 = 18_663;
+
     struct Seller {
         task: tokio::task::JoinHandle<()>,
     }
@@ -122,6 +125,7 @@ mod tests {
         async fn stop(self) {
             assert!(self.shutdown.send(true).is_ok());
             self.accept.abort();
+            drop(self.accept.await);
             let connections = self
                 .connections
                 .lock()
@@ -319,7 +323,8 @@ mod tests {
             ));
             return;
         };
-        let forwarder = TcpForwarder::start(18_667, chain.validator.url.clone()).await;
+        let forwarder =
+            TcpForwarder::start(FAILOVER_FORWARDER_PORT, chain.validator.url.clone()).await;
         let config = write_svm_config(temp.path(), &chain, &chain.network);
         let mut facilitator = FacilitatorProcess::spawn(
             &config,
@@ -333,20 +338,39 @@ mod tests {
             ],
         );
         facilitator.wait_ready().await;
+        let payments = SvmPayments::new(&chain, &facilitator.api_url).await;
+        let buyer_initial = chain.token_balance(&chain.client_ata);
+        let merchant_initial = chain.token_balance(&chain.merchant_ata);
+        let first_request = payments.request().await;
+        let first_claimant = r402::core::settlement::ClaimantKey::new("s4-first-claimant").unwrap();
+        let first = payments
+            .remote
+            .settle(&first_request, &first_claimant)
+            .await
+            .unwrap();
+        assert!(first.success, "{first:?}");
+        let buyer_after_first = chain.token_balance(&chain.client_ata);
+        let merchant_after_first = chain.token_balance(&chain.merchant_ata);
+        assert_eq!(buyer_initial - buyer_after_first, AMOUNT);
+        assert_eq!(merchant_after_first - merchant_initial, AMOUNT);
+
         let forwarder_url = forwarder.url.clone();
         forwarder.stop().await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let payments = SvmPayments::new(&chain, &facilitator.api_url).await;
-        let buyer_before = chain.token_balance(&chain.client_ata);
-        let merchant_before = chain.token_balance(&chain.merchant_ata);
-        let request = payments.request().await;
-        let claimant = r402::core::settlement::ClaimantKey::new("s4-claimant").unwrap();
-        let settled = payments.remote.settle(&request, &claimant).await.unwrap();
-        assert!(settled.success, "{settled:?}");
+        let second_request = payments.request().await;
+        let second_claimant =
+            r402::core::settlement::ClaimantKey::new("s4-second-claimant").unwrap();
+        let second = payments
+            .remote
+            .settle(&second_request, &second_claimant)
+            .await
+            .unwrap();
+        assert!(second.success, "{second:?}");
+        assert_ne!(first.transaction, second.transaction);
         let buyer_after = chain.token_balance(&chain.client_ata);
         let merchant_after = chain.token_balance(&chain.merchant_ata);
-        assert_eq!(buyer_before - buyer_after, AMOUNT);
-        assert_eq!(merchant_after - merchant_before, AMOUNT);
+        assert_eq!(buyer_after_first - buyer_after, AMOUNT);
+        assert_eq!(merchant_after - merchant_after_first, AMOUNT);
 
         let mut endpoints = Vec::new();
         for _ in 0..80 {
@@ -372,8 +396,9 @@ mod tests {
         }
         assert_eq!(endpoints, ["unreachable", "ok"]);
         println!(
-            "S4 evidence: tx={} buyer {buyer_before}->{buyer_after} merchant {merchant_before}->{merchant_after} endpoints={endpoints:?} forwarder={forwarder_url} duration={:?}",
-            settled.transaction,
+            "S4 evidence: tx1={} tx2={} buyer {buyer_initial}->{buyer_after_first}->{buyer_after} merchant {merchant_initial}->{merchant_after_first}->{merchant_after} endpoints={endpoints:?} forwarder={forwarder_url} duration={:?}",
+            first.transaction,
+            second.transaction,
             started.elapsed()
         );
         drop(facilitator);
