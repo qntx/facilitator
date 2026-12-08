@@ -51,9 +51,13 @@ pub struct Anvil {
 
 impl Anvil {
     pub async fn start(port: u16, chain_id: u64) -> Option<Self> {
+        Self::start_bind(port, chain_id, "127.0.0.1").await
+    }
+
+    pub async fn start_bind(port: u16, chain_id: u64, host: &str) -> Option<Self> {
         let args = [
             "--host".to_owned(),
-            "127.0.0.1".to_owned(),
+            host.to_owned(),
             "--port".to_owned(),
             port.to_string(),
             "--chain-id".to_owned(),
@@ -286,7 +290,11 @@ impl EvmChain {
     }
 
     pub async fn start_chain(port: u16, chain_id: u64) -> Option<Self> {
-        let anvil = Anvil::start(port, chain_id).await?;
+        Self::start_chain_bind(port, chain_id, "127.0.0.1").await
+    }
+
+    pub async fn start_chain_bind(port: u16, chain_id: u64, host: &str) -> Option<Self> {
+        let anvil = Anvil::start_bind(port, chain_id, host).await?;
         let facilitator_key = key(1);
         let buyer_key = key(2);
         let facilitator_address = address(1);
@@ -482,17 +490,29 @@ pub struct EvmPayments {
 
 impl EvmPayments {
     pub async fn new(chain: &EvmChain, api_url: &str, token: &str, max_timeout: u64) -> Self {
+        Self::with_client_builder(
+            chain,
+            api_url,
+            token,
+            max_timeout,
+            reqwest::Client::builder().http1_only().no_proxy(),
+        )
+        .await
+    }
+
+    pub async fn with_client_builder(
+        chain: &EvmChain,
+        api_url: &str,
+        token: &str,
+        max_timeout: u64,
+        http: reqwest::ClientBuilder,
+    ) -> Self {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::AUTHORIZATION,
             reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
         );
-        let http = reqwest::Client::builder()
-            .http1_only()
-            .no_proxy()
-            .default_headers(headers)
-            .build()
-            .unwrap();
+        let http = http.default_headers(headers).build().unwrap();
         let remote = Arc::new(RemoteFacilitator::new(
             api_url.parse().unwrap(),
             Arc::new(r402::transport::ReqwestTransport::with_client(http)),
