@@ -642,7 +642,7 @@ mod tests {
         let temp = tempdir();
         let spec = EvmConfigSpec {
             settle_timeout: "10s".to_owned(),
-            shutdown_grace: "5100ms".to_owned(),
+            shutdown_grace: "7s".to_owned(),
             request_timeout: "11s".to_owned(),
             ..EvmConfigSpec::default()
         };
@@ -963,7 +963,25 @@ mod tests {
         .await;
         assert_eq!(scoped.status(), reqwest::StatusCode::FORBIDDEN);
         let scoped_body = scoped.text().await.unwrap();
-        assert!(scoped_body.contains("forbidden_network"), "{scoped_body}");
+        let scoped_json: serde_json::Value = serde_json::from_str(&scoped_body).unwrap();
+        assert_eq!(
+            scoped_json
+                .get("success")
+                .and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            scoped_json
+                .get("errorReason")
+                .and_then(serde_json::Value::as_str),
+            Some("unexpected_settle_error")
+        );
+        assert_eq!(
+            scoped_json
+                .get("errorMessage")
+                .and_then(serde_json::Value::as_str),
+            Some("forbidden_network")
+        );
 
         let http = reqwest::Client::builder()
             .http1_only()
@@ -978,6 +996,21 @@ mod tests {
             .unwrap();
         assert_eq!(supported.status(), reqwest::StatusCode::OK);
         let before = ledger_rows(&ledger_path(temp.path())).len();
+        for index in 0..2 {
+            let verify = http
+                .post(format!("{}/verify", facilitator.api_url))
+                .bearer_auth(&spec.keys[0].token)
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&request).unwrap())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                verify.status(),
+                reqwest::StatusCode::OK,
+                "verify spend {index}"
+            );
+        }
         let limited = post_settle(
             &facilitator.api_url,
             Some(&spec.keys[0].token),
@@ -993,6 +1026,20 @@ mod tests {
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap();
         assert!(retry_after >= 1);
+        let limited_body = limited.text().await.unwrap();
+        let limited_json: serde_json::Value = serde_json::from_str(&limited_body).unwrap();
+        assert_eq!(
+            limited_json
+                .get("errorReason")
+                .and_then(serde_json::Value::as_str),
+            Some("unexpected_settle_error")
+        );
+        assert_eq!(
+            limited_json
+                .get("errorMessage")
+                .and_then(serde_json::Value::as_str),
+            Some("rate_limited")
+        );
         let after = ledger_rows(&ledger_path(temp.path())).len();
         assert_eq!(before, after);
         println!(
@@ -1022,7 +1069,7 @@ mod tests {
         assert!(stop.success());
         let mut unavailable = None;
         let wait_started = Instant::now();
-        while wait_started.elapsed() < Duration::from_secs(9) {
+        while wait_started.elapsed() < Duration::from_secs(15) {
             let (status, body) =
                 crate::process::get_text(&format!("{}/readyz", facilitator.api_url)).await;
             if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
@@ -1090,16 +1137,40 @@ mod tests {
         assert_eq!(metrics_status, reqwest::StatusCode::OK);
         for series in [
             "facilitator_requests_total",
-            "facilitator_request_duration_seconds",
-            "facilitator_refusals_total",
-            "facilitator_outcomes_total",
             "facilitator_operation_duration_seconds",
-            "facilitator_operations_in_flight",
+            "facilitator_refusals_total",
+            "facilitator_in_flight",
             "facilitator_signer_native_balance",
             "facilitator_ready",
         ] {
-            assert!(metrics.contains(series), "missing metric {series}");
+            assert!(
+                metrics.contains(series),
+                "missing metric {series}\n{metrics}"
+            );
         }
+        assert!(metrics.contains("facilitator_requests_total{operation=\"settle\",network=\"eip155:31337\",scheme=\"exact\",outcome=\"accepted\"}"), "{metrics}");
+        assert!(metrics.contains("facilitator_operation_duration_seconds_count{operation=\"settle\",network=\"eip155:31337\"}"), "{metrics}");
+        assert!(
+            metrics.contains("facilitator_in_flight{operation=\"settle\"} 0"),
+            "{metrics}"
+        );
+        let mut metrics = metrics;
+        let mut ledger_metrics_ready = metrics
+            .contains("facilitator_ledger_records{state=\"settled\"}")
+            && metrics.contains("facilitator_ledger_oldest_pending_seconds");
+        for _ in 0..24 {
+            if ledger_metrics_ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let (_, refreshed) =
+                crate::process::get_text(&format!("{}/metrics", facilitator.metrics_url)).await;
+            metrics = refreshed;
+            ledger_metrics_ready = metrics
+                .contains("facilitator_ledger_records{state=\"settled\"}")
+                && metrics.contains("facilitator_ledger_oldest_pending_seconds");
+        }
+        assert!(ledger_metrics_ready, "ledger metrics missing\n{metrics}");
         let bytes = metrics.as_bytes();
         let mut addresses = BTreeSet::new();
         for index in 0..bytes.len().saturating_sub(41) {
