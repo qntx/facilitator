@@ -1781,6 +1781,8 @@ dependencies = [
 name = "facilitator"
 version = "1.0.0-alpha.0"
 dependencies = [
+ "alloy-primitives",
+ "alloy-sol-types",
  "axum",
  "bs58",
  "clap",
@@ -1791,6 +1793,7 @@ dependencies = [
  "r402",
  "r402-testkit",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3451,6 +3454,7 @@ name = "r402"
 version = "1.0.0-alpha.0"
 source = "git+https://github.com/qntx/r402?rev=302fc13c3e316a6982959b8fcd5cfece886df1c6#302fc13c3e316a6982959b8fcd5cfece886df1c6"
 dependencies = [
+ "r402-client",
  "r402-core",
  "r402-evm",
  "r402-facilitator",
@@ -3458,6 +3462,14 @@ dependencies = [
  "r402-ledger-sqlite",
  "r402-server",
  "r402-svm",
+]
+
+[[package]]
+name = "r402-client"
+version = "1.0.0-alpha.0"
+source = "git+https://github.com/qntx/r402?rev=302fc13c3e316a6982959b8fcd5cfece886df1c6#302fc13c3e316a6982959b8fcd5cfece886df1c6"
+dependencies = [
+ "r402-core",
 ]
 
 [[package]]
@@ -3517,6 +3529,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "r402-client",
  "r402-core",
  "r402-server",
  "reqwest",
@@ -3553,6 +3566,7 @@ version = "1.0.0-alpha.0"
 source = "git+https://github.com/qntx/r402?rev=302fc13c3e316a6982959b8fcd5cfece886df1c6#302fc13c3e316a6982959b8fcd5cfece886df1c6"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.4.4",
  "r402-core",
  "reqwest",
  "serde_json",

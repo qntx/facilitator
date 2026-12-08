@@ -44,8 +44,11 @@ reqwest   = { version = "0.13.5", default-features = false, features = ["json", 
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 
 # dev-only
-tempfile       = { version = "3.27.0" }
-solana-keypair = { version = "=4.0.1" }
+tempfile         = { version = "3.27.0" }
+solana-keypair   = { version = "=4.0.1" }
+alloy-primitives = { version = "1.7.3", default-features = false, features = ["std", "k256"] }
+alloy-sol-types  = { version = "1.7.3", default-features = false, features = ["std"] }
+rusqlite         = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 # A panic inside one settlement task must not kill a process that holds the
 # only ledger lease. Revisit after fuzzing.
