@@ -80,21 +80,23 @@ readinessProbe:
 
 The compose stack in `deploy/` contains the facilitator and Caddy. Only Caddy
 publishes 80/443; the facilitator x402 port stays on the compose network and
-the metrics port is published on `127.0.0.1` only. Prepare host secret files
-so the user running Docker Compose can read them; owner-only permissions are
-sufficient on the host:
+the metrics port is published on `127.0.0.1` only. Non-swarm Compose file
+secrets are bind mounts of the host files; Compose ignores their `uid`, `gid`
+and `mode` fields and warns. Prepare each host file as a regular 0400 file
+owned by uid/gid 65532:
 
 ```bash
 mkdir -p deploy/secrets
-install -m 0400 signer.key deploy/secrets/evm-signer.key
-printf '%s' 'https://rpc.example' > deploy/secrets/evm-rpc-url
-chmod 0400 deploy/secrets/evm-rpc-url
+sudo install -o 65532 -g 65532 -m 0400 signer.key \
+  deploy/secrets/evm-signer.key
+printf '%s' 'https://rpc.example' > rpc-url.tmp
+sudo install -o 65532 -g 65532 -m 0400 rpc-url.tmp \
+  deploy/secrets/evm-rpc-url
+rm rpc-url.tmp
 ```
 
-The compose secret long syntax (`uid`, `gid` and `mode`) is what makes the
-mounted files satisfy the product rule inside the container: they are visible
-as 0400 files owned by uid/gid 65532. This long syntax is required; changing
-host ownership is neither sufficient nor necessary. Then build and run:
+Docker Desktop and OrbStack on macOS map bind-mount ownership differently;
+the Linux preparation above is the production-correct one. Then build and run:
 
 ```bash
 FACILITATOR_DOMAIN=facilitator.example.com docker compose \

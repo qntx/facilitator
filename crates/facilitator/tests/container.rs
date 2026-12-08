@@ -100,6 +100,27 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    fn chown_inputs() {
+        let volume = format!("{}:/secrets", deploy_dir().join("secrets").display());
+        let args = [
+            "run",
+            "--rm",
+            "--user",
+            "0:0",
+            "--network",
+            "none",
+            "--entrypoint",
+            "chown",
+            "-v",
+            volume.as_str(),
+            CADDY_IMAGE,
+            "65532:65532",
+            "/secrets/evm-signer.key",
+            "/secrets/evm-rpc-url",
+        ];
+        require_success(docker(&args), "chown compose secrets");
+    }
+
     fn write_inputs() {
         let deploy = deploy_dir();
         for (name, value) in [
@@ -113,6 +134,7 @@ mod tests {
             drop(fs::remove_file(&path));
             write_file_mode(&path, &value, 0o400);
         }
+        chown_inputs();
         let example = fs::read_to_string(deploy.join("facilitator.toml")).unwrap();
         let test = example
             .lines()

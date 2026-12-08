@@ -18,18 +18,12 @@ services:
       - ledger:/var/lib/facilitator
       - ./facilitator.toml:/etc/facilitator/facilitator.toml:ro
     secrets:
-      # Docker Compose file secrets preserve the host file unless uid/gid/mode
-      # are set explicitly; 0400 for uid/gid 65532 satisfies the product rule.
+      # Compose file secrets are bind mounts of the host files. Prepare each
+      # host file as 0400 owned by uid/gid 65532 so the product can read it.
       - source: evm-signer-key
         target: evm-signer.key
-        uid: "65532"
-        gid: "65532"
-        mode: 0400
       - source: evm-rpc-url
         target: evm-rpc-url
-        uid: "65532"
-        gid: "65532"
-        mode: 0400
     # Must exceed settle.shutdown_grace + server.request_timeout (25s + 30s
     # in deploy/facilitator.toml) so SIGKILL cannot precede a clean drain.
     stop_grace_period: 60s
