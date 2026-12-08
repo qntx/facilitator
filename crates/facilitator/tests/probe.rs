@@ -6,6 +6,7 @@ mod common;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use axum::extract::Json;
@@ -32,6 +33,36 @@ mod tests {
         )
     }
 
+    async fn evm_flip(
+        axum::extract::State(calls): axum::extract::State<Arc<AtomicUsize>>,
+        Json(body): Json<Value>,
+    ) -> ResponseJson<Value> {
+        let call = calls.fetch_add(1, Ordering::SeqCst);
+        let result = if call < 2 {
+            serde_json::json!("0x7a69")
+        } else {
+            serde_json::json!("0x1")
+        };
+        ResponseJson(
+            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or_else(|| serde_json::json!(1)),"result":result}),
+        )
+    }
+
+    async fn svm_flip(
+        axum::extract::State(calls): axum::extract::State<Arc<AtomicUsize>>,
+        Json(body): Json<Value>,
+    ) -> ResponseJson<Value> {
+        let call = calls.fetch_add(1, Ordering::SeqCst);
+        let result = if call < 2 {
+            serde_json::json!("11111111111111111111111111111111")
+        } else {
+            serde_json::json!("4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM")
+        };
+        ResponseJson(
+            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or_else(|| serde_json::json!(1)),"result":result}),
+        )
+    }
+
     async fn wrong(Json(body): Json<Value>) -> ResponseJson<Value> {
         let method = body.get("method").and_then(Value::as_str).unwrap_or("");
         let result = match method {
@@ -49,10 +80,20 @@ mod tests {
     }
 
     fn server() -> String {
+        let evm_calls = Arc::new(AtomicUsize::new(0));
+        let svm_calls = Arc::new(AtomicUsize::new(0));
         let app = axum::Router::new()
             .route("/ok", axum::routing::post(rpc))
             .route("/wrong", axum::routing::post(wrong))
-            .route("/hang", axum::routing::post(hang));
+            .route("/hang", axum::routing::post(hang))
+            .route(
+                "/evm-flip",
+                axum::routing::post(evm_flip).with_state(evm_calls),
+            )
+            .route(
+                "/svm-flip",
+                axum::routing::post(svm_flip).with_state(svm_calls),
+            );
         let listener = crate::common::bind_listener().unwrap();
         listener.set_nonblocking(true).unwrap();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
@@ -198,6 +239,22 @@ mod tests {
             .await;
         assert_eq!(status.endpoints, vec![Check::Timeout]);
         assert_eq!(status.chain(), Check::Timeout);
+    }
+
+    #[tokio::test]
+    async fn evm_identity_swap_after_verification_is_mismatch() {
+        let base = server();
+        let probe = evm_probe(&[format!("{base}/evm-flip")], Duration::from_secs(1));
+        assert_eq!(probe.probe().await.endpoints, vec![Check::Ok]);
+        assert_eq!(probe.probe().await.endpoints, vec![Check::Mismatch]);
+    }
+
+    #[tokio::test]
+    async fn svm_identity_swap_after_verification_is_mismatch() {
+        let base = server();
+        let probe = svm_probe(&[format!("{base}/svm-flip")], Duration::from_secs(1));
+        assert_eq!(probe.probe().await.endpoints, vec![Check::Ok]);
+        assert_eq!(probe.probe().await.endpoints, vec![Check::Mismatch]);
     }
 
     #[tokio::test]

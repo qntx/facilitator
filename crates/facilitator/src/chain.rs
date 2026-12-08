@@ -50,9 +50,11 @@ impl EvmNetworkProbe {
         use r402::evm::provider::Provider as _;
 
         let mut endpoints = Vec::with_capacity(self.endpoints.len());
+        let expected = r402::evm::networks::chain_id(&self.network);
         for provider in &self.endpoints {
             endpoints.push(match provider.chain_id().await {
-                Ok(_) => Check::Ok,
+                Ok(id) if Some(id) == expected => Check::Ok,
+                Ok(_) => Check::Mismatch,
                 Err(fault) => check(&fault),
             });
         }
@@ -128,7 +130,8 @@ impl SvmNetworkProbe {
         let mut endpoints = Vec::with_capacity(self.endpoints.len());
         for client in &self.endpoints {
             endpoints.push(match client.genesis_hash().await {
-                Ok(_) => Check::Ok,
+                Ok(hash) if hash.to_string().starts_with(self.network.reference()) => Check::Ok,
+                Ok(_) => Check::Mismatch,
                 Err(fault) => check(&fault),
             });
         }
