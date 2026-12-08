@@ -23,7 +23,7 @@ name = "facilitator"
 path = "src/main.rs"
 
 [dependencies]
-r402 = { workspace = true, features = ["facilitator", "axum", "ledger-sqlite", "http-server", "evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+r402 = { workspace = true, features = ["facilitator", "axum", "ledger-sqlite", "runtime", "evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
 
 bs58                        = { workspace = true }
 axum                        = { workspace = true }
@@ -35,7 +35,6 @@ sha2                        = { workspace = true }
 governor                    = { workspace = true }
 metrics                     = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
-reqwest                     = { workspace = true }
 serde                       = { workspace = true }
 serde_json                  = { workspace = true }
 thiserror                   = { workspace = true }
@@ -44,6 +43,8 @@ toml                        = { workspace = true }
 tracing                     = { workspace = true }
 tracing-subscriber          = { workspace = true }
 url                         = { workspace = true }
+rusqlite                    = { workspace = true }
+solana-address              = { workspace = true }
 zeroize                     = { workspace = true }
 
 [dev-dependencies]
@@ -55,6 +56,7 @@ tempfile         = { workspace = true }
 alloy-primitives = { workspace = true }
 alloy-sol-types  = { workspace = true }
 rusqlite         = { workspace = true }
+reqwest          = { workspace = true }
 
 [lints]
 workspace = true
