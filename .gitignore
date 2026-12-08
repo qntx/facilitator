@@ -25,3 +25,7 @@ target
 config.toml
 solana.key
 .ci/
+
+# Local deployment test secrets
+deploy/secrets/
+deploy/facilitator.test.toml

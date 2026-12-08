@@ -1,0 +1,8 @@
+.git/
+.gitignore
+.gitattributes
+target/
+**/target/
+*.log
+deploy/secrets/
+lane-work/
