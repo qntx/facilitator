@@ -296,6 +296,14 @@ fn build_evm(
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
+    let probe_main: Arc<dyn r402::evm::provider::Provider> = Arc::new(
+        r402::evm::rpc::RpcProvider::new(
+            &network.id,
+            parsed.clone(),
+            evm_rpc_config(network.rpc_timeout),
+        )
+        .map_err(|_| WiringError::RpcShape { index })?,
+    );
     let mut probe_providers = Vec::with_capacity(parsed.len());
     for endpoint in parsed {
         probe_providers.push(
@@ -362,7 +370,7 @@ fn build_evm(
     let probe = EvmNetworkProbe::new(
         network.id.clone(),
         probe_providers,
-        provider,
+        probe_main,
         signer_addresses,
         evm.min_native_balance,
     );
@@ -437,6 +445,17 @@ fn build_svm(
             .sponsor_budget(store)
             .sponsor_observer(Arc::new(crate::metrics::SponsorMetrics));
     }
+    let probe_main = Arc::new(
+        r402::svm::rpc::RpcClient::new(
+            &network.id,
+            endpoints.clone(),
+            svm_rpc_config(network.rpc_timeout),
+        )
+        .map_err(|_| WiringError::Probe {
+            index,
+            network: network.id.to_string(),
+        })?,
+    );
     let mut probe_clients = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
         probe_clients.push(
@@ -454,7 +473,7 @@ fn build_svm(
     let probe = SvmNetworkProbe::new(
         network.id.clone(),
         probe_clients,
-        client,
+        probe_main,
         signer_addresses,
         u128::from(svm.min_native_balance),
     );
