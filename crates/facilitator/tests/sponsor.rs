@@ -16,13 +16,14 @@ mod tests {
     )]
     use std::num::NonZeroU32;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use facilitator::sponsor::SponsorStore;
     use r402::core::network::Network;
     use r402::core::time::{Clock, UnixTime};
     use r402::svm::sponsor::SponsorBudget;
     use r402_testkit::time::ManualClock;
+    use rusqlite::OptionalExtension as _;
     use solana_address::Address;
 
     fn fixture(
@@ -140,10 +141,28 @@ mod tests {
         let store = SponsorStore::open(&readonly, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
         drop(store);
         set_readonly(&readonly);
-        let store = SponsorStore::open(&readonly, NonZeroU32::MIN, clock).unwrap();
-        let network: Network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
-        let payer: Address = "11111111111111111111111111111111".parse().unwrap();
+        assert!(SponsorStore::open(&readonly, NonZeroU32::MIN, clock).is_err());
+    }
+
+    #[tokio::test]
+    async fn locked_file_charge_fails_closed_without_a_grant() {
+        let (_dir, path, clock, network, payer) = fixture(3, 86_400);
+        let store = open(&path, 3, clock);
+        let locker = rusqlite::Connection::open(&path).unwrap();
+        locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let started = Instant::now();
         assert!(store.charge(&network, &payer, 1).await.is_err());
+        assert!(started.elapsed() >= Duration::from_millis(900));
+        locker.execute_batch("ROLLBACK").unwrap();
+        let stored: Option<i64> = locker
+            .query_row(
+                "SELECT accounts FROM charges WHERE network = ?1 AND payer = ?2",
+                rusqlite::params![network.to_string(), payer.as_ref()],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(stored, None);
     }
 
     fn set_readonly(path: &std::path::Path) {

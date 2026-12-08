@@ -3,8 +3,9 @@
 //! A charge answered `true` is durable before the answer: the store uses WAL and
 //! `synchronous = FULL` and commits the charge inside one `BEGIN IMMEDIATE`
 //! transaction. After `kill -9` or power loss the count never under-reports a
-//! granted creation (on macOS, `fsync` does not flush the drive cache; deploy on
-//! Linux for power-loss durability). A crash between the commit and the
+//! granted creation; on macOS the store enables `fullfsync`, so SQLite asks the
+//! operating system to flush the drive cache, and durability still assumes the
+//! storage device honours that flush. A crash between the commit and the
 //! transaction send keeps the charge: r402's sponsorship contract never refunds,
 //! so a failed creation is bounded by the accounting window. At most
 //! `max_per_payer_per_day` creations per `(network, payer)` are granted per UTC
@@ -24,7 +25,7 @@ use std::time::Duration;
 use r402::core::error::{Fault, FaultKind};
 use r402::core::network::Network;
 use r402::core::time::Clock;
-use rusqlite::{OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{OptionalExtension, TransactionBehavior};
 
 /// Maximum payer-window rows accepted in one UTC day.
 pub const MAX_PAYERS_PER_DAY: u32 = 100_000;
@@ -53,19 +54,31 @@ fn charge_fault() -> Fault {
     Fault::new(FaultKind::Ledger, ChargeFailed)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct StoreLimits {
+    per_payer: u32,
+    payers_per_day: u32,
+}
+
+struct ChargeInput<'a> {
+    clock: &'a Arc<dyn Clock>,
+    network: &'a str,
+    payer: &'a [u8],
+    accounts: u32,
+    limits: StoreLimits,
+}
+
 /// Durable per-payer sponsorship budget.
 pub struct SponsorStore {
     connection: Arc<Mutex<rusqlite::Connection>>,
-    limit: u32,
-    max_payers_per_day: u32,
+    limits: StoreLimits,
     clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for SponsorStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SponsorStore")
-            .field("limit", &self.limit)
-            .field("max_payers_per_day", &self.max_payers_per_day)
+            .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
 }
@@ -90,35 +103,36 @@ impl SponsorStore {
         max_payers_per_day: u32,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, SponsorStoreError> {
-        let connection = if let Ok(mut connection) = rusqlite::Connection::open(path) {
-            connection
-                .busy_timeout(BUSY_TIMEOUT)
-                .map_err(|_| SponsorStoreError::Open)?;
-            let mode: String = connection
-                .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
-                .map_err(|_| SponsorStoreError::Open)?;
-            if !mode.eq_ignore_ascii_case("wal") {
-                return Err(SponsorStoreError::Open);
-            }
-            connection
-                .pragma_update(None, "synchronous", "FULL")
-                .map_err(|_| SponsorStoreError::Open)?;
-            initialise(&mut connection)?;
-            connection
-        } else {
-            let connection =
-                rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                    .map_err(|_| SponsorStoreError::Open)?;
-            connection
-                .busy_timeout(BUSY_TIMEOUT)
-                .map_err(|_| SponsorStoreError::Open)?;
-            validate_readonly(&connection)?;
-            connection
-        };
+        let mut connection =
+            rusqlite::Connection::open(path).map_err(|_| SponsorStoreError::Open)?;
+        if connection
+            .is_readonly(rusqlite::MAIN_DB)
+            .map_err(|_| SponsorStoreError::Open)?
+        {
+            return Err(SponsorStoreError::Open);
+        }
+        connection
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(|_| SponsorStoreError::Open)?;
+        let mode: String = connection
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+            .map_err(|_| SponsorStoreError::Open)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(SponsorStoreError::Open);
+        }
+        connection
+            .pragma_update(None, "synchronous", "FULL")
+            .map_err(|_| SponsorStoreError::Open)?;
+        connection
+            .pragma_update(None, "fullfsync", "ON")
+            .map_err(|_| SponsorStoreError::Open)?;
+        initialise(&mut connection)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
-            limit: max_per_payer_per_day.get(),
-            max_payers_per_day,
+            limits: StoreLimits {
+                per_payer: max_per_payer_per_day.get(),
+                payers_per_day: max_payers_per_day,
+            },
             clock,
         })
     }
@@ -163,30 +177,6 @@ fn initialise(connection: &mut rusqlite::Connection) -> Result<(), SponsorStoreE
     transaction.commit().map_err(|_| SponsorStoreError::Schema)
 }
 
-fn validate_readonly(connection: &rusqlite::Connection) -> Result<(), SponsorStoreError> {
-    let tables = connection
-        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
-        .and_then(|mut statement| {
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .map_err(|_| SponsorStoreError::Schema)?;
-    let version = connection
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|_| SponsorStoreError::Schema)?;
-    if tables.is_empty() || version != Some(SCHEMA_VERSION) || !schema_matches(&tables) {
-        return Err(SponsorStoreError::Schema);
-    }
-    Ok(())
-}
-
 fn schema_matches(tables: &[(String, Option<String>)]) -> bool {
     let meta = tables
         .iter()
@@ -220,19 +210,17 @@ impl r402::svm::sponsor::SponsorBudget for SponsorStore {
             let clock = Arc::clone(&self.clock);
             let network = network.to_string();
             let payer = payer.as_ref().to_vec();
-            let limit = self.limit;
-            let max_payers = self.max_payers_per_day;
+            let limits = self.limits;
             let accounts = u32::try_from(accounts).map_err(|_| charge_fault())?;
             tokio::task::spawn_blocking(move || {
-                charge_blocking(
-                    &connection,
-                    &clock,
-                    &network,
-                    &payer,
+                let input = ChargeInput {
+                    clock: &clock,
+                    network: &network,
+                    payer: &payer,
                     accounts,
-                    limit,
-                    max_payers,
-                )
+                    limits,
+                };
+                charge_blocking(&connection, input)
             })
             .await
             .map_err(|_| charge_fault())?
@@ -240,51 +228,31 @@ impl r402::svm::sponsor::SponsorBudget for SponsorStore {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the blocking charge owns every input across the spawn boundary"
-)]
 fn charge_blocking(
     connection: &Arc<Mutex<rusqlite::Connection>>,
-    clock: &Arc<dyn Clock>,
-    network: &str,
-    payer: &[u8],
-    accounts: u32,
-    limit: u32,
-    max_payers: u32,
+    input: ChargeInput<'_>,
 ) -> Result<bool, Fault> {
     let mut guard = connection.lock().map_err(|_| charge_fault())?;
-    let granted = charge_transaction(
-        &mut guard, clock, network, payer, accounts, limit, max_payers,
-    )?;
+    let granted = charge_transaction(&mut guard, input)?;
     drop(guard);
     Ok(granted)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the atomic charge needs every independent input"
-)]
 fn charge_transaction(
     connection: &mut rusqlite::Connection,
-    clock: &Arc<dyn Clock>,
-    network: &str,
-    payer: &[u8],
-    accounts: u32,
-    limit: u32,
-    max_payers: u32,
+    input: ChargeInput<'_>,
 ) -> Result<bool, Fault> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| charge_fault())?;
-    let day = i64::try_from(clock.now().as_secs() / 86_400).map_err(|_| charge_fault())?;
+    let day = i64::try_from(input.clock.now().as_secs() / 86_400).map_err(|_| charge_fault())?;
     transaction
         .execute("DELETE FROM charges WHERE day < ?1", [day])
         .map_err(|_| charge_fault())?;
     let used = transaction
         .query_row(
             "SELECT accounts FROM charges WHERE day = ?1 AND network = ?2 AND payer = ?3",
-            rusqlite::params![day, network, payer],
+            rusqlite::params![day, input.network, input.payer],
             |row| row.get::<_, i64>(0),
         )
         .optional()
@@ -293,8 +261,8 @@ fn charge_transaction(
         .map(u32::try_from)
         .transpose()
         .map_err(|_| charge_fault())?;
-    let total = used.unwrap_or(0).saturating_add(accounts);
-    if total > limit {
+    let total = used.unwrap_or(0).saturating_add(input.accounts);
+    if total > input.limits.per_payer {
         transaction.commit().map_err(|_| charge_fault())?;
         return Ok(false);
     }
@@ -307,7 +275,7 @@ fn charge_transaction(
             )
             .map_err(|_| charge_fault())?;
         let rows = u32::try_from(rows).unwrap_or(u32::MAX);
-        if rows >= max_payers {
+        if rows >= input.limits.payers_per_day {
             transaction.commit().map_err(|_| charge_fault())?;
             return Ok(false);
         }
@@ -317,7 +285,7 @@ fn charge_transaction(
         .execute(
             "INSERT INTO charges(day, network, payer, accounts) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(day, network, payer) DO UPDATE SET accounts = excluded.accounts",
-            rusqlite::params![day, network, payer, stored],
+            rusqlite::params![day, input.network, input.payer, stored],
         )
         .map_err(|_| charge_fault())?;
     transaction.commit().map_err(|_| charge_fault())?;
