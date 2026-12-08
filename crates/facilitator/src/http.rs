@@ -268,21 +268,15 @@ pub fn router(
             .filter_map(|origin| HeaderValue::from_str(origin).ok())
             .collect::<Vec<_>>();
         let allow_headers = vec![
-            axum::http::HeaderName::from_static("payment-signature"),
             header::CONTENT_TYPE,
             header::AUTHORIZATION,
             axum::http::HeaderName::from_static("idempotency-key"),
-        ];
-        let expose_headers = vec![
-            axum::http::HeaderName::from_static("payment-required"),
-            axum::http::HeaderName::from_static("payment-response"),
         ];
         app = app.layer(
             CorsLayer::new()
                 .allow_origin(origins)
                 .allow_methods([Method::GET, Method::POST])
                 .allow_headers(allow_headers)
-                .expose_headers(expose_headers)
                 .allow_credentials(false),
         );
     }
@@ -298,7 +292,7 @@ async fn protect(
     let path = request.uri().path();
     let Some(operation) = operation(path) else {
         return refuse(
-            operation_label_or_other(None),
+            "other",
             "none",
             StatusCode::NOT_FOUND,
             "not_found",
@@ -355,10 +349,6 @@ fn operation(path: &str) -> Option<&'static str> {
         "/supported" => Some("supported"),
         _ => None,
     }
-}
-
-fn operation_label_or_other(operation: Option<&'static str>) -> &'static str {
-    operation.unwrap_or("other")
 }
 
 fn refuse(

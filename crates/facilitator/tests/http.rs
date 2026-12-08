@@ -311,7 +311,7 @@ mod tests {
                 .header("access-control-request-method", "POST")
                 .header(
                     "access-control-request-headers",
-                    "authorization,idempotency-key",
+                    "authorization,content-type,idempotency-key",
                 )
                 .body(Body::empty())
                 .unwrap()
@@ -334,8 +334,12 @@ mod tests {
             .to_str()
             .unwrap()
             .to_ascii_lowercase();
-        assert!(allowed.contains("authorization"));
-        assert!(allowed.contains("idempotency-key"));
+        let allowed = allowed.split(',').map(str::trim).collect::<BTreeSet<_>>();
+        assert_eq!(
+            allowed,
+            BTreeSet::from(["authorization", "content-type", "idempotency-key"])
+        );
+        assert!(!headers.contains_key("access-control-expose-headers"));
         let (_, headers, _) = response(router, preflight("https://other.example")).await;
         assert!(!headers.contains_key("access-control-allow-origin"));
     }
