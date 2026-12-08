@@ -60,6 +60,7 @@ struct StoreLimits {
     payers_per_day: u32,
 }
 
+#[derive(Clone, Copy)]
 struct ChargeInput<'a> {
     clock: &'a Arc<dyn Clock>,
     network: &'a str,
