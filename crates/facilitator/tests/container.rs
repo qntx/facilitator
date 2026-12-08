@@ -328,7 +328,7 @@ mod tests {
 
     fn assert_compose_hardening(image: &str) {
         let facilitator = compose_ps(image, "facilitator");
-        assert!(!facilitator.is_empty());
+        assert_ne!(facilitator, "");
         assert_eq!(
             inspect_field(&facilitator, "{{.HostConfig.ReadonlyRootfs}}"),
             "true"
@@ -380,7 +380,7 @@ mod tests {
             caddy,
             "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
         );
-        assert!(!caddy_ip.is_empty());
+        assert_ne!(caddy_ip, "");
         for suffix in ["a", "b"] {
             let name = format!("{PROJECT}-client-{suffix}");
             let out = output(docker(&[
