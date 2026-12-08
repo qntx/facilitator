@@ -153,6 +153,24 @@ min_native_balance = "10000000000000000"
     }
 
     #[test]
+    fn c4_rpc_send_budget_dominates_many_endpoints() {
+        let endpoints = (1..=7)
+            .map(|index| format!("{{ url_env = \"EVM_RPC_{index}\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let many = BASELINE
+            .replace(
+                "rpc = [{ url_env = \"EVM_RPC\" }]",
+                &format!("rpc = [{endpoints}]"),
+            )
+            .replace("request_timeout = \"30s\"", "request_timeout = \"40s\"")
+            .replace("shutdown_grace = \"25s\"", "shutdown_grace = \"28001ms\"");
+        let boundary = many.replacen("timeout = \"20s\"", "timeout = \"28001ms\"", 1);
+        accept(&boundary);
+        assert!(matches!(refuse(&many), ConfigError::RpcBudget { index: 0 }));
+    }
+
+    #[test]
     fn c5_backoff_ordering() {
         let boundary = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"500ms\"");
         accept(&boundary);
