@@ -80,20 +80,21 @@ readinessProbe:
 
 The compose stack in `deploy/` contains the facilitator and Caddy. Only Caddy
 publishes 80/443; the facilitator x402 port stays on the compose network and
-the metrics port is published on `127.0.0.1` only. Prepare secrets exactly as
-Compose mounts them:
+the metrics port is published on `127.0.0.1` only. Prepare host secret files
+so the user running Docker Compose can read them; owner-only permissions are
+sufficient on the host:
 
 ```bash
 mkdir -p deploy/secrets
-install -m 0400 -o 65532 -g 65532 signer.key deploy/secrets/evm-signer.key
+install -m 0400 signer.key deploy/secrets/evm-signer.key
 printf '%s' 'https://rpc.example' > deploy/secrets/evm-rpc-url
-chown 65532:65532 deploy/secrets/evm-rpc-url
 chmod 0400 deploy/secrets/evm-rpc-url
 ```
 
-The service also sets the compose secret `uid`, `gid` and `mode` long syntax
-to 65532/65532/0400; keep the host files owner-only as well. Then build and
-run:
+The compose secret long syntax (`uid`, `gid` and `mode`) is what makes the
+mounted files satisfy the product rule inside the container: they are visible
+as 0400 files owned by uid/gid 65532. This long syntax is required; changing
+host ownership is neither sufficient nor necessary. Then build and run:
 
 ```bash
 FACILITATOR_DOMAIN=facilitator.example.com docker compose \
