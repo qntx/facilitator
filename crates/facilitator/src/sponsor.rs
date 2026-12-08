@@ -199,7 +199,8 @@ fn schema_matches(tables: &[(String, Option<String>)]) -> bool {
         .iter()
         .find(|(name, _)| name == "charges")
         .and_then(|(_, sql)| sql.as_deref());
-    meta.is_some_and(|sql| normalise_sql(sql) == normalise_sql(META_SQL))
+    tables.len() == 2
+        && meta.is_some_and(|sql| normalise_sql(sql) == normalise_sql(META_SQL))
         && charges.is_some_and(|sql| normalise_sql(sql) == normalise_sql(CHARGES_SQL))
 }
 

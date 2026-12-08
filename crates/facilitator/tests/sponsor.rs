@@ -111,7 +111,17 @@ mod tests {
             .execute("UPDATE meta SET value = 2 WHERE key = 'schema_version'", [])
             .unwrap();
         drop(connection);
-        assert!(SponsorStore::open(&versioned, NonZeroU32::MIN, clock).is_err());
+        assert!(SponsorStore::open(&versioned, NonZeroU32::MIN, Arc::clone(&clock)).is_err());
+
+        let extended = directory.path().join("extended.db");
+        let store = SponsorStore::open(&extended, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
+        drop(store);
+        let connection = rusqlite::Connection::open(&extended).unwrap();
+        connection
+            .execute("CREATE TABLE foreign_table(value INTEGER)", [])
+            .unwrap();
+        drop(connection);
+        assert!(SponsorStore::open(&extended, NonZeroU32::MIN, clock).is_err());
 
         let readonly = directory.path().join("readonly.db");
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
