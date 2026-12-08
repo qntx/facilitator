@@ -1,0 +1,193 @@
+//! Wiring smoke tests.
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use facilitator::config::{Mode, load_str};
+    use facilitator::metrics::MetricsObserver;
+    use facilitator::secret::Env;
+    use facilitator::{rpc, signer, wiring};
+    use solana_keypair::Keypair;
+
+    struct FakeEnv(HashMap<String, String>);
+
+    impl Env for FakeEnv {
+        fn var(&self, name: &str) -> Option<String> {
+            self.0.get(name).cloned()
+        }
+    }
+
+    const CONFIG: &str = r#"
+[server]
+listen = "127.0.0.1:8402"
+metrics_listen = "127.0.0.1:9402"
+max_body_bytes = 65536
+request_timeout = "30s"
+
+[settle]
+timeout = "20s"
+backoff_initial = "500ms"
+backoff_max = "4s"
+max_in_flight = 256
+shutdown_grace = "25s"
+
+[ledger]
+backend = "memory"
+capacity = 10000
+
+[auth]
+required = false
+allow_anonymous = true
+
+[limits]
+ip_rate = 1200
+ip_prefix_v4 = 32
+ip_prefix_v6 = 64
+max_clients = 65536
+
+[signer.evm-hot]
+kind = "env"
+var = "EVM_KEY"
+
+[signer.svm-hot]
+kind = "env"
+var = "SVM_KEY"
+
+[[network]]
+id = "eip155:31337"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.evm]
+confirmations = 1
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+
+[[network]]
+id = "solana:11111111111111111111111111111111"
+schemes = ["exact"]
+signers = ["svm-hot"]
+rpc = [{ url_env = "SVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.svm]
+commitment = "confirmed"
+max_compute_unit_price = 5000000
+min_native_balance = 100000000
+"#;
+
+    fn fixture() -> (facilitator::config::Config, FakeEnv) {
+        let svm = bs58::encode(Keypair::new_from_array([7u8; 32]).to_bytes()).into_string();
+        let env = FakeEnv(HashMap::from([
+            ("EVM_KEY".to_owned(), format!("{:064x}", 1)),
+            ("SVM_KEY".to_owned(), svm),
+            (
+                "EVM_RPC".to_owned(),
+                "http://user:password@127.0.0.1:1/secret-token".to_owned(),
+            ),
+            (
+                "SVM_RPC".to_owned(),
+                "http://user:password@127.0.0.1:1/secret-token".to_owned(),
+            ),
+        ]));
+        let config = load_str(
+            CONFIG,
+            Path::new("facilitator.toml"),
+            &env,
+            Mode { dev: true },
+        )
+        .unwrap();
+        (config, env)
+    }
+
+    #[test]
+    fn builds_memory_ledger_and_both_mechanisms_without_network_io() {
+        let (config, env) = fixture();
+        let signers = signer::load(&config, &env).unwrap();
+        let rpc = rpc::load(&config, &env).unwrap();
+        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        assert_eq!(wired.probes.len(), 2);
+        assert!(wired.sqlite.is_none());
+        let supported = wired.facilitator.handle_supported();
+        assert_eq!(supported.body.kinds.len(), 2);
+        assert!(
+            supported
+                .body
+                .kinds
+                .iter()
+                .any(|kind| kind.network.to_string() == "eip155:31337")
+        );
+        assert!(
+            supported
+                .body
+                .kinds
+                .iter()
+                .any(|kind| kind.network.to_string() == "solana:11111111111111111111111111111111")
+        );
+    }
+
+    #[test]
+    fn signers_can_be_shared_across_networks_of_the_same_family() {
+        let evm_copy = r#"
+[[network]]
+id = "eip155:1"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.evm]
+confirmations = 1
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+"#;
+        let svm_copy = r#"
+[[network]]
+id = "solana:22222222222222222222222222222222"
+schemes = ["exact"]
+signers = ["svm-hot"]
+rpc = [{ url_env = "SVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.svm]
+commitment = "confirmed"
+max_compute_unit_price = 5000000
+min_native_balance = 100000000
+"#;
+        let text = format!("{CONFIG}{evm_copy}{svm_copy}");
+        let (base, env) = fixture();
+        drop(base);
+        let config = load_str(
+            &text,
+            Path::new("facilitator.toml"),
+            &env,
+            Mode { dev: true },
+        )
+        .unwrap();
+        let signers = signer::load(&config, &env).unwrap();
+        let rpc = rpc::load(&config, &env).unwrap();
+        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 4);
+    }
+
+    #[test]
+    fn wiring_errors_and_debug_output_redact_urls_and_keys() {
+        let (config, env) = fixture();
+        let signers = signer::load(&config, &env).unwrap();
+        let error =
+            wiring::build(&config, &signers, Vec::new(), Arc::new(MetricsObserver)).unwrap_err();
+        let rendered = format!("{error} {error:?}");
+        assert!(!rendered.contains("secret-token"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains(&format!("{:064x}", 1)));
+    }
+}

@@ -1,474 +1,710 @@
-//! TOML config schema.
+//! Typed configuration document, literal-secret scan and cross-field validation.
 
-mod family;
-mod http;
-mod literal;
-mod network;
-mod scheme;
+pub mod duration;
+pub mod literal;
+pub mod validate;
 
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::Path;
-use std::str::FromStr;
+use std::fmt;
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use family::{CASPER_UNHOSTABLE, FamilyStatus, classify};
-pub use http::{HttpAuth, HttpConfig, LogConfig, LogFormat};
-use literal::{reject_literals_and_obsolete, reject_obsolete_root};
-#[cfg(feature = "aptos")]
-pub use network::AptosNetwork;
-#[cfg(feature = "avm")]
-pub use network::AvmNetwork;
-#[cfg(feature = "concordium")]
-pub use network::ConcordiumAccount;
-#[cfg(feature = "keeta")]
-pub use network::KeetaNetwork;
-#[cfg(any(feature = "near", feature = "hedera"))]
-pub use network::NamedAccount;
-#[cfg(feature = "near")]
-pub use network::NearNetwork;
-#[cfg(feature = "stellar")]
-pub use network::StellarNetwork;
-#[cfg(feature = "experimental-tron")]
-pub use network::TronNetwork;
-#[cfg(feature = "tvm")]
-pub use network::TvmNetwork;
-#[cfg(feature = "xrpl")]
-pub use network::XrplNetwork;
-#[cfg(feature = "avm")]
-pub(crate) use network::resolve_algod_token;
-#[cfg(feature = "tvm")]
-pub(crate) use network::resolve_api_key;
-#[cfg(feature = "concordium")]
-pub(crate) use network::resolve_optional_grpc;
-#[cfg(any(
-    feature = "near",
-    feature = "xrpl",
-    feature = "aptos",
-    feature = "stellar"
-))]
-pub(crate) use network::resolve_optional_rpc;
-pub(crate) use network::resolve_rpc;
-#[cfg(feature = "concordium")]
-pub use network::{ConcordiumNetwork, GrpcConfig};
-pub use network::{EvmNetwork, Network, RpcConfig, RpcEndpoint, SvmNetwork};
-#[cfg(feature = "hedera")]
-pub use network::{HederaAliasPolicy, HederaNetwork};
-use r402_protocol::ChainId;
-pub use scheme::{
-    BuilderCodeToml, EvmSchemeConfig, SchemeTables, SvmExactConfig, SvmSchemeConfig, SvmUptoConfig,
-};
-use serde::Deserialize;
+use r402::core::network::{Network, NetworkPattern};
+use r402::core::scheme::Scheme;
+use serde::{Deserialize, Deserializer};
 
-use crate::error::Error;
-use crate::secrets::SecretSource;
+use crate::secret::{Env, SecretSource};
 
-/// Fully parsed configuration (secrets not yet substituted).
-#[derive(Debug, Clone)]
+/// Execution mode inputs to validation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mode {
+    /// Whether development-only settings are allowed.
+    pub dev: bool,
+}
+
+/// The full configuration document.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
-    /// HTTP process settings.
-    pub http: HttpConfig,
-    /// Log settings.
-    pub log: LogConfig,
-    /// Named signers.
-    pub signers: BTreeMap<String, SecretSource>,
-    /// Global scheme knobs.
-    pub scheme: SchemeTables,
-    /// Networks in TOML appearance order.
-    pub networks: Vec<Network>,
+    /// HTTP server settings.
+    pub server: Server,
+    /// Settlement engine settings.
+    pub settle: Settle,
+    /// Settlement ledger settings.
+    pub ledger: Ledger,
+    /// Bearer authentication settings.
+    pub auth: Auth,
+    /// Rate-limit settings.
+    pub limits: Limits,
+    /// Optional CORS settings. Absent means no CORS middleware.
+    #[serde(default)]
+    pub cors: Option<Cors>,
+    /// Signer secret sources keyed by signer id.
+    #[serde(default)]
+    pub signer: BTreeMap<String, SecretSource>,
+    /// Configured networks in order.
+    #[serde(default)]
+    pub network: Vec<NetworkConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+/// HTTP server settings.
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawConfig {
-    /// HTTP table.
-    #[serde(default)]
-    http: HttpConfig,
-    /// Log table.
-    #[serde(default)]
-    log: LogConfig,
-    /// Named `[signer.*]` tables.
-    #[serde(default)]
-    signer: BTreeMap<String, SecretSource>,
-    /// `[scheme.*]` tables.
-    #[serde(default)]
-    scheme: SchemeTables,
-    /// `[network."<caip2>"]` tables (insertion order).
-    #[serde(default)]
-    network: toml::Table,
-    /// Reserved discovery table.
-    #[serde(default)]
-    discovery: Option<DiscoveryConfig>,
+pub struct Server {
+    /// x402 API listen address.
+    pub listen: SocketAddr,
+    /// Prometheus metrics listen address.
+    pub metrics_listen: SocketAddr,
+    /// Largest request body accepted by product middleware.
+    pub max_body_bytes: NonZeroU32,
+    /// End-to-end request timeout.
+    #[serde(deserialize_with = "duration::deserialize")]
+    pub request_timeout: Duration,
 }
 
-#[derive(Debug, Deserialize)]
+/// Settlement engine settings.
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DiscoveryConfig {
-    /// Must stay false until discovery is implemented.
-    enabled: bool,
+pub struct Settle {
+    /// Settlement budget; the verification timeout is the same value.
+    #[serde(deserialize_with = "duration::deserialize")]
+    pub timeout: Duration,
+    /// Initial observation backoff.
+    #[serde(deserialize_with = "duration::deserialize")]
+    pub backoff_initial: Duration,
+    /// Maximum observation backoff.
+    #[serde(deserialize_with = "duration::deserialize")]
+    pub backoff_max: Duration,
+    /// Maximum concurrent settlements.
+    pub max_in_flight: NonZeroU32,
+    /// Grace period for draining settlements after the first signal.
+    #[serde(deserialize_with = "duration::deserialize")]
+    pub shutdown_grace: Duration,
 }
 
-/// Load TOML from `path` and apply env overlays.
-///
-/// # Errors
-///
-/// Read, parse, validation, or overlay failures.
-pub fn load_config(path: &Path) -> Result<Config, Error> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|err| Error::config_with(format!("failed to read '{}'", path.display()), err))?;
-    let mut config = parse_config_toml(&raw)?;
-    config.overlay_env()?;
-    Ok(config)
+/// Settlement ledger configuration, internally tagged by `backend`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "backend", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Ledger {
+    /// Durable SQLite ledger.
+    Sqlite {
+        /// Database path. Relative paths resolve against the configuration file's directory.
+        path: PathBuf,
+        /// Maximum live settlement keys.
+        capacity: NonZeroU32,
+        /// SQLite busy timeout.
+        #[serde(deserialize_with = "duration::deserialize")]
+        busy_timeout: Duration,
+    },
+    /// In-memory ledger for development.
+    Memory {
+        /// Maximum live settlement keys.
+        capacity: NonZeroU32,
+    },
 }
 
-/// Parse a TOML document. Does not overlay env or resolve secrets.
-///
-/// # Errors
-///
-/// Unknown fields, obsolete keys, literal secrets, invalid families/schemes.
-pub fn parse_config_toml(raw: &str) -> Result<Config, Error> {
-    let doc: toml::Value = toml::from_str(raw)
-        .map_err(|err| Error::config_with("failed to parse config TOML", err))?;
-    let table = doc
-        .as_table()
-        .ok_or_else(|| Error::config("config root must be a table"))?;
-    reject_obsolete_root(table)?;
-    reject_literals_and_obsolete(&doc)?;
-    let parsed: RawConfig = doc
-        .try_into()
-        .map_err(|err: toml::de::Error| Error::config_with("invalid config", err))?;
-    reject_discovery(parsed.discovery.as_ref())?;
-    let networks = parse_networks(parsed.network)?;
-    let config = Config {
-        http: parsed.http,
-        log: parsed.log,
-        signers: parsed.signer,
-        scheme: parsed.scheme,
-        networks,
-    };
-    config.validate()?;
-    Ok(config)
+impl Ledger {
+    pub(crate) fn resolve_paths(&mut self, base: &Path) {
+        if let Self::Sqlite { path, .. } = self {
+            resolve_path(path, base);
+        }
+    }
 }
 
-fn reject_discovery(discovery: Option<&DiscoveryConfig>) -> Result<(), Error> {
-    if discovery.is_some_and(|d| d.enabled) {
-        return Err(Error::config(
-            "discovery.enabled = true is not implemented in this build",
+/// Authentication settings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Auth {
+    /// Whether requests must carry a bearer token.
+    pub required: bool,
+    /// Whether unauthenticated requests are admitted when authentication is off.
+    #[serde(default)]
+    pub allow_anonymous: bool,
+    /// Configured bearer-token digests.
+    #[serde(default)]
+    pub key: Vec<AuthKey>,
+}
+
+/// One bearer credential digest and its scope.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthKey {
+    /// Stable key identifier used in logs and metrics.
+    pub id: KeyId,
+    /// Lowercase SHA-256 digest of the bearer token.
+    #[serde(deserialize_with = "deserialize_digest")]
+    pub sha256: [u8; 32],
+    /// Networks this key may use.
+    pub networks: Vec<NetworkPattern>,
+    /// Requests permitted per minute.
+    pub rate: NonZeroU32,
+    /// Whether this key is enabled.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// A validated authentication key identifier.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KeyId(String);
+
+impl KeyId {
+    /// The identifier text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KeyId({})", self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+        let valid = (1..=64).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+        if valid {
+            Ok(Self(text.into_owned()))
+        } else {
+            Err(serde::de::Error::custom(
+                "key id must be 1-64 characters from [A-Za-z0-9._-]",
+            ))
+        }
+    }
+}
+
+fn deserialize_digest<'de, D>(deserializer: D) -> Result<[u8; 32], D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+    if text.len() != 64
+        || !text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(serde::de::Error::custom(
+            "sha256 must be 64 lowercase hexadecimal characters",
         ));
     }
-    Ok(())
+    let bytes = hex::decode(&*text).map_err(|_| serde::de::Error::custom("invalid hex"))?;
+    <[u8; 32]>::try_from(bytes.as_slice())
+        .map_err(|_| serde::de::Error::custom("invalid digest length"))
 }
 
-fn parse_networks(raw: toml::Table) -> Result<Vec<Network>, Error> {
-    if raw.is_empty() {
-        return Err(Error::config(
-            "empty [network]; a facilitator with no kinds is useless",
-        ));
+fn deserialize_u128_decimal<'de, D>(deserializer: D) -> Result<u128, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(serde::de::Error::custom("expected a decimal u128 string"));
     }
-    let mut networks = Vec::with_capacity(raw.len());
-    for (key, value) in raw {
-        let chain_id = ChainId::from_str(&key)
-            .map_err(|err| Error::config_with(format!("invalid chain id '{key}'"), err))?;
-        match classify(chain_id.namespace()) {
-            FamilyStatus::Hostable(family) => {
-                networks.push(network::parse_network(&chain_id, family, value)?);
-            }
-            FamilyStatus::CompiledOut { feature } => {
-                return Err(Error::config(format!(
-                    "compiled-out family '{}' in [network.\"{key}\"]; rebuild with --features {feature}",
-                    chain_id.namespace()
-                )));
-            }
-            FamilyStatus::Reserved { feature: _ } => {
-                return Err(Error::config(format!(
-                    "family '{}' schema reserved; not constructed in this build",
-                    chain_id.namespace()
-                )));
-            }
-            FamilyStatus::CasperUnhostable => {
-                return Err(Error::config(CASPER_UNHOSTABLE));
-            }
-            FamilyStatus::Unknown => {
-                return Err(Error::config(format!(
-                    "unknown CAIP-2 namespace '{}' in [network.\"{key}\"]",
-                    chain_id.namespace()
-                )));
-            }
-        }
-    }
-    Ok(networks)
+    text.parse()
+        .map_err(|_| serde::de::Error::custom("decimal u128 string is out of range"))
 }
 
-impl Config {
-    /// Overlay `FACILITATOR_HTTP_*`, `FACILITATOR_LOG_LEVEL`, and `RUST_LOG`.
-    ///
-    /// Re-validates afterwards so `FACILITATOR_HTTP_LISTEN=0.0.0.0:8080` cannot
-    /// skip the non-loopback `[http.auth]` requirement.
-    ///
-    /// # Errors
-    ///
-    /// Invalid socket addresses in overlay env vars, or post-overlay validation.
-    pub fn overlay_env(&mut self) -> Result<(), Error> {
-        self.overlay_from(&|key| std::env::var(key).ok())
-    }
+/// Rate-limit settings.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Requests per minute per client IP prefix.
+    pub ip_rate: NonZeroU32,
+    /// IPv4 client prefix length.
+    pub ip_prefix_v4: u8,
+    /// IPv6 client prefix length.
+    pub ip_prefix_v6: u8,
+    /// Bound of the client-prefix limiter map.
+    pub max_clients: NonZeroU32,
+    /// Number of trusted proxy hops used to select an X-Forwarded-For entry.
+    #[serde(default)]
+    pub trusted_proxy_hops: u32,
+    /// Solana-specific limits.
+    #[serde(default)]
+    pub svm: SvmLimits,
+}
 
-    fn overlay_from(&mut self, lookup: &impl Fn(&str) -> Option<String>) -> Result<(), Error> {
-        if let Some(raw) = lookup("FACILITATOR_HTTP_LISTEN") {
-            self.http.listen = raw.parse().map_err(|err| {
-                Error::config_with(format!("invalid FACILITATOR_HTTP_LISTEN '{raw}'"), err)
-            })?;
-        }
-        if let Some(raw) = lookup("FACILITATOR_HTTP_METRICS_LISTEN") {
-            self.http.metrics_listen = Some(raw.parse().map_err(|err| {
-                Error::config_with(
-                    format!("invalid FACILITATOR_HTTP_METRICS_LISTEN '{raw}'"),
-                    err,
-                )
-            })?);
-        }
-        if let Some(level) = lookup("FACILITATOR_LOG_LEVEL") {
-            self.log.level = level;
-        }
-        if let Some(level) = lookup("RUST_LOG") {
-            self.log.level = level;
-        }
-        self.validate()
-    }
+/// Solana-specific limits.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SvmLimits {
+    /// Associated-token-account sponsorship policy.
+    #[serde(default)]
+    pub ata_sponsorship: AtaSponsorship,
+}
 
-    /// Resolve every signer and `rpc_env`. Does not keep secret material.
-    ///
-    /// # Errors
-    ///
-    /// Missing env, unreadable file, or invalid RPC URL from env.
-    pub fn resolve_secrets(&self, lookup: &impl Fn(&str) -> Option<String>) -> Result<(), Error> {
-        for (name, signer) in &self.signers {
-            signer.resolve(lookup).map_err(|err| match err {
-                Error::Secret { context, source } => Error::Secret {
-                    context: format!("signer '{name}': {context}"),
-                    source,
-                },
-                other => other,
-            })?;
-        }
-        for network in &self.networks {
-            resolve_network_env(network, lookup)?;
-        }
-        let _ = self.resolve_http_auth(lookup)?;
-        Ok(())
-    }
+/// Associated-token-account sponsorship policy.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtaSponsorship {
+    /// Whether recipient ATA creation is sponsor-funded.
+    pub enabled: bool,
+}
 
-    /// Resolve `[http.auth]` if present. `None` when the table is omitted.
-    ///
-    /// # Errors
-    ///
-    /// Missing or empty bearer environment variable.
-    pub fn resolve_http_auth(
-        &self,
-        lookup: &impl Fn(&str) -> Option<String>,
-    ) -> Result<Option<String>, Error> {
-        match &self.http.auth {
-            Some(auth) => Ok(Some(auth.resolve_token(lookup)?)),
-            None => Ok(None),
+/// CORS settings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cors {
+    /// Exact allowed origins.
+    pub origins: Vec<String>,
+}
+
+/// One RPC endpoint secret source, externally tagged so exactly one key is present.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpcSource {
+    /// Environment variable containing the endpoint URL.
+    UrlEnv(String),
+    /// File containing the endpoint URL.
+    UrlFile(PathBuf),
+}
+
+impl RpcSource {
+    pub(crate) fn resolve_paths(&mut self, base: &Path) {
+        if let Self::UrlFile(path) = self {
+            resolve_path(path, base);
         }
     }
+}
 
-    /// Print parsed networks and schemes.
-    ///
-    /// # Errors
-    ///
-    /// Write failures.
-    pub fn write_summary(&self, mut out: impl Write) -> std::io::Result<()> {
-        for network in &self.networks {
-            let schemes = network.schemes().join(",");
-            let signers = network.signer_names().join(",");
-            writeln!(
-                out,
-                "{} schemes=[{schemes}] signers=[{signers}]",
-                network.chain_id()
-            )?;
+/// One configured network.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "RawNetwork")]
+pub struct NetworkConfig {
+    /// CAIP-2 network identifier.
+    pub id: Network,
+    /// Servable schemes.
+    pub schemes: Vec<Scheme>,
+    /// Signer ids used by this network.
+    pub signers: Vec<String>,
+    /// RPC endpoint sources in failover order.
+    pub rpc: Vec<RpcSource>,
+    /// Per-RPC-call timeout.
+    pub rpc_timeout: Duration,
+    /// Family configuration matching the network namespace.
+    pub family: Family,
+}
+
+/// Family-specific network configuration.
+#[derive(Clone, Copy, Debug)]
+pub enum Family {
+    /// EVM network configuration.
+    Evm(EvmConfig),
+    /// Solana network configuration.
+    Svm(SvmConfig),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNetwork {
+    id: Network,
+    schemes: Vec<Scheme>,
+    signers: Vec<String>,
+    rpc: Vec<RpcSource>,
+    #[serde(deserialize_with = "duration::deserialize")]
+    rpc_timeout: Duration,
+    #[serde(default)]
+    evm: Option<EvmConfig>,
+    #[serde(default)]
+    svm: Option<SvmConfig>,
+}
+
+impl TryFrom<RawNetwork> for NetworkConfig {
+    type Error = NetworkShapeError;
+
+    fn try_from(raw: RawNetwork) -> Result<Self, Self::Error> {
+        let namespace = raw.id.namespace();
+        if !matches!(namespace, "eip155" | "solana") {
+            return Err(NetworkShapeError::UnsupportedNamespace);
         }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), Error> {
-        self.validate_signer_refs()?;
-        self.validate_timeouts()?;
-        self.validate_http_auth()?;
-        self.validate_cors_origins()?;
-        Ok(())
-    }
-
-    fn validate_http_auth(&self) -> Result<(), Error> {
-        if !self.http.listen.ip().is_loopback() && self.http.auth.is_none() {
-            return Err(Error::config(format!(
-                "non-loopback [http] listen {} requires [http.auth]; bind 127.0.0.1/::1 to omit bearer",
-                self.http.listen
-            )));
+        if raw.id.namespace() == "solana" && raw.rpc.len() != 1 {
+            return Err(NetworkShapeError::SolanaRpcCount);
         }
-        let Some(auth) = &self.http.auth else {
-            return Ok(());
+        let family = match (namespace, raw.evm, raw.svm) {
+            (_, Some(_), Some(_)) => return Err(NetworkShapeError::ConflictingFamilyTables),
+            ("eip155", None, Some(_)) | ("solana", Some(_), None) => {
+                return Err(NetworkShapeError::WrongFamilyTable);
+            }
+            ("eip155" | "solana", None, None) => {
+                return Err(NetworkShapeError::MissingFamilyTable);
+            }
+            ("eip155", Some(evm), None) => Family::Evm(evm),
+            ("solana", None, Some(svm)) => Family::Svm(svm),
+            _ => return Err(NetworkShapeError::WrongFamilyTable),
         };
-        if auth.bearer_env.trim().is_empty() {
-            return Err(Error::config(
-                "[http.auth] bearer_env must be a non-empty environment variable name",
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_cors_origins(&self) -> Result<(), Error> {
-        for origin in &self.http.cors_origins {
-            if origin.is_empty() || origin.bytes().any(|b| !b.is_ascii() || b < 32 || b == 127) {
-                return Err(Error::config(format!("invalid CORS origin '{origin}'")));
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_signer_refs(&self) -> Result<(), Error> {
-        for network in &self.networks {
-            self.require_known_signers(network)?;
-        }
-        Ok(())
-    }
-
-    /// Each network must reference named `[signer.*]` entries.
-    fn require_known_signers(&self, network: &Network) -> Result<(), Error> {
-        for name in network.signer_names() {
-            self.require_signer(network.chain_id(), name)?;
-        }
-        Ok(())
-    }
-
-    /// Fail if `name` is not a configured signer.
-    fn require_signer(&self, chain_id: &ChainId, name: &str) -> Result<(), Error> {
-        if self.signers.contains_key(name) {
-            return Ok(());
-        }
-        Err(Error::config(format!(
-            "[network.\"{chain_id}\"] references unknown signer '{name}'"
-        )))
-    }
-
-    fn validate_timeouts(&self) -> Result<(), Error> {
-        let settle = self.http.settle_timeout.as_secs();
-        for network in &self.networks {
-            let Network::Evm(evm) = network else {
-                continue;
-            };
-            if evm.receipt_timeout_secs.saturating_add(2) > settle {
-                return Err(Error::config(format!(
-                    "[network.\"{}\"] receipt_timeout_secs ({}) + 2 must be <= settle_timeout ({settle}s)",
-                    evm.chain_id, evm.receipt_timeout_secs
-                )));
-            }
-        }
-        Ok(())
+        Ok(Self {
+            id: raw.id,
+            schemes: raw.schemes,
+            signers: raw.signers,
+            rpc: raw.rpc,
+            rpc_timeout: raw.rpc_timeout,
+            family,
+        })
     }
 }
 
-fn resolve_network_env(
-    network: &Network,
-    lookup: &impl Fn(&str) -> Option<String>,
-) -> Result<(), Error> {
-    match network {
-        Network::Evm(net) => {
-            let _ = resolve_rpc(&net.chain_id, &net.rpc, lookup)?;
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+enum NetworkShapeError {
+    #[error("network uses an unsupported namespace")]
+    UnsupportedNamespace,
+    #[error("solana network rpc must contain exactly one entry")]
+    SolanaRpcCount,
+    #[error("network is missing its required family table")]
+    MissingFamilyTable,
+    #[error("network has both evm and svm family tables")]
+    ConflictingFamilyTables,
+    #[error("network family table does not match its namespace")]
+    WrongFamilyTable,
+}
+
+/// EVM network configuration.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvmConfig {
+    /// Confirmations required before settlement success.
+    pub confirmations: NonZeroU32,
+    /// Whether to use legacy gas pricing.
+    #[serde(default)]
+    pub legacy: bool,
+    /// Maximum total fee per gas in wei.
+    #[serde(deserialize_with = "deserialize_u128_decimal")]
+    pub max_fee_per_gas: u128,
+    /// Maximum priority fee per gas in wei.
+    #[serde(deserialize_with = "deserialize_u128_decimal")]
+    pub max_priority_fee_per_gas: u128,
+    /// Maximum gas limit the facilitator may sign.
+    pub gas_cap: u64,
+    /// Minimum signer native balance in wei.
+    #[serde(deserialize_with = "deserialize_u128_decimal")]
+    pub min_native_balance: u128,
+}
+
+/// Solana network configuration.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SvmConfig {
+    /// Commitment used for chain answers.
+    #[serde(
+        default = "default_commitment",
+        deserialize_with = "deserialize_commitment"
+    )]
+    pub commitment: r402::svm::provider::Commitment,
+    /// Maximum compute-unit price in micro-lamports.
+    #[serde(default = "default_compute_unit_price")]
+    pub max_compute_unit_price: u64,
+    /// Minimum signer native balance in lamports.
+    pub min_native_balance: u64,
+}
+
+const fn default_compute_unit_price() -> u64 {
+    5_000_000
+}
+
+const fn default_commitment() -> r402::svm::provider::Commitment {
+    r402::svm::provider::Commitment::Confirmed
+}
+
+fn deserialize_commitment<'de, D>(
+    deserializer: D,
+) -> Result<r402::svm::provider::Commitment, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+    match &*text {
+        "processed" => Ok(r402::svm::provider::Commitment::Processed),
+        "confirmed" => Ok(r402::svm::provider::Commitment::Confirmed),
+        "finalized" => Ok(r402::svm::provider::Commitment::Finalized),
+        _ => Err(serde::de::Error::custom(
+            "commitment must be processed, confirmed or finalized",
+        )),
+    }
+}
+
+fn resolve_path(path: &mut PathBuf, base: &Path) {
+    if path.is_relative() {
+        *path = base.join(&path);
+    }
+}
+
+/// Why configuration loading or validation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// The configuration file could not be read.
+    #[error("failed to read configuration file {path}: {source}")]
+    Read {
+        /// Configuration file path.
+        path: PathBuf,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+    /// The TOML document or a typed value is malformed.
+    #[error("failed to parse configuration file {path}: {source}")]
+    Parse {
+        /// Configuration file path.
+        path: PathBuf,
+        /// TOML or serde parse error.
+        source: Box<toml::de::Error>,
+    },
+    /// The literal-secret scan found a secret in the document.
+    #[error("{0}")]
+    LiteralSecret(#[from] literal::LiteralSecret),
+    /// `server.max_body_bytes` exceeds r402's JSON decode bound.
+    #[error("server.max_body_bytes exceeds the protocol JSON limit")]
+    MaxBodyBytes,
+    /// `server.request_timeout` must exceed `settle.timeout`.
+    #[error("server.request_timeout must be greater than settle.timeout")]
+    RequestTimeout,
+    /// SQLite busy timeout must fit inside the settlement timeout.
+    #[error("settle.timeout must be greater than ledger.busy_timeout")]
+    SettleBusyTimeout,
+    /// One network's RPC retry budget must fit inside the settlement timeout.
+    #[error("settle.timeout must be greater than network[{index}].rpc call budget")]
+    RpcBudget {
+        /// Network array index.
+        index: usize,
+    },
+    /// Backoff ordering is invalid.
+    #[error("settle.backoff_initial must be <= settle.backoff_max < settle.timeout")]
+    BackoffOrder,
+    /// Shutdown grace does not exceed one network's RPC call budget.
+    #[error("settle.shutdown_grace must be greater than network[{index}].rpc call budget")]
+    ShutdownGraceBelowRpcBudget {
+        /// Network array index.
+        index: usize,
+    },
+    /// The memory ledger requires development mode.
+    #[error("ledger.backend memory requires --dev")]
+    MemoryLedgerRequiresDev,
+    /// Disabled authentication requires development mode or anonymous access.
+    #[error("auth.required false requires --dev or auth.allow_anonymous true")]
+    AuthDisabledRequiresDevOrAnonymous,
+    /// Anonymous access cannot be enabled while authentication is required.
+    #[error("auth.allow_anonymous true is refused when auth.required is true")]
+    AnonymousWithRequiredAuth,
+    /// Required authentication needs at least one enabled key.
+    #[error("auth.required true needs at least one enabled auth.key")]
+    NoEnabledAuthKeys,
+    /// Two authentication keys share an id.
+    #[error("auth.key[{index}].id duplicates auth.key[{first}].id")]
+    DuplicateKeyId {
+        /// First index using the id.
+        first: usize,
+        /// Duplicate index.
+        index: usize,
+    },
+    /// Two authentication keys share a bearer-token digest.
+    #[error("auth.key[{index}].sha256 duplicates auth.key[{first}].sha256")]
+    DuplicateKeyDigest {
+        /// First index using the digest.
+        first: usize,
+        /// Duplicate index.
+        index: usize,
+    },
+    /// A key has no network patterns.
+    #[error("auth.key[{index}].networks must be non-empty")]
+    EmptyKeyNetworks {
+        /// Key array index.
+        index: usize,
+    },
+    /// A key pattern matches no configured network.
+    #[error("auth.key[{key_index}].networks[{pattern_index}] matches no configured network")]
+    KeyNetworkUnmatched {
+        /// Key array index.
+        key_index: usize,
+        /// Pattern array index.
+        pattern_index: usize,
+    },
+    /// No network is configured.
+    #[error("at least one [[network]] is required")]
+    NoNetworks,
+    /// Two networks share an id.
+    #[error("network[{index}].id duplicates network[{first}].id")]
+    DuplicateNetwork {
+        /// First index using the id.
+        first: usize,
+        /// Duplicate index.
+        index: usize,
+    },
+    /// A network has no schemes.
+    #[error("network[{index}].schemes must be non-empty")]
+    EmptySchemes {
+        /// Network array index.
+        index: usize,
+    },
+    /// A network repeats a scheme.
+    #[error("network[{index}].schemes[{scheme_index}] is duplicated")]
+    DuplicateScheme {
+        /// Network array index.
+        index: usize,
+        /// Scheme array index.
+        scheme_index: usize,
+    },
+    /// Only the exact scheme is servable.
+    #[error("network[{index}].schemes[{scheme_index}] is not exact")]
+    UnsupportedScheme {
+        /// Network array index.
+        index: usize,
+        /// Scheme array index.
+        scheme_index: usize,
+    },
+    /// A network has no signers.
+    #[error("network[{index}].signers must be non-empty")]
+    EmptyNetworkSigners {
+        /// Network array index.
+        index: usize,
+    },
+    /// A network repeats a signer.
+    #[error("network[{index}].signers[{signer_index}] is duplicated")]
+    DuplicateNetworkSigner {
+        /// Network array index.
+        index: usize,
+        /// Signer array index.
+        signer_index: usize,
+    },
+    /// A network references an undefined signer.
+    #[error("network[{index}].signers[{signer_index}] is not defined in signer")]
+    UndefinedSigner {
+        /// Network array index.
+        index: usize,
+        /// Signer array index.
+        signer_index: usize,
+    },
+    /// A defined signer is never referenced.
+    #[error("signer.{id} is not referenced by any network")]
+    UnreferencedSigner {
+        /// Signer id.
+        id: String,
+    },
+    /// One signer is used by both families.
+    #[error("signer.{id} is referenced by networks of two families")]
+    MixedSignerFamily {
+        /// Signer id.
+        id: String,
+    },
+    /// A network has no RPC entries.
+    #[error("network[{index}].rpc must be non-empty")]
+    EmptyRpc {
+        /// Network array index.
+        index: usize,
+    },
+    /// EVM maximum fee must be nonzero.
+    #[error("network[{index}].evm.max_fee_per_gas must be greater than zero")]
+    EvmZeroMaxFee {
+        /// Network array index.
+        index: usize,
+    },
+    /// EVM priority fee exceeds the maximum fee.
+    #[error("network[{index}].evm.max_priority_fee_per_gas exceeds max_fee_per_gas")]
+    EvmPriorityFee {
+        /// Network array index.
+        index: usize,
+    },
+    /// EVM gas cap is below the transaction intrinsic gas minimum.
+    #[error("network[{index}].evm.gas_cap must be at least 21000")]
+    EvmGasCap {
+        /// Network array index.
+        index: usize,
+    },
+    /// A CORS origin is malformed.
+    #[error("cors.origins[{index}] is not a well-formed http or https origin")]
+    CorsOrigin {
+        /// Origin array index.
+        index: usize,
+    },
+    /// IPv4 prefix length is out of range.
+    #[error("limits.ip_prefix_v4 must be at most 32")]
+    Ipv4Prefix,
+    /// IPv6 prefix length is out of range.
+    #[error("limits.ip_prefix_v6 must be at most 128")]
+    Ipv6Prefix,
+    /// An environment overlay is not a socket address.
+    #[error("{variable} must parse as a socket address")]
+    EnvOverlay {
+        /// Overlay variable name.
+        variable: &'static str,
+    },
+}
+
+/// Loads and validates configuration from `path`.
+///
+/// # Errors
+/// Returns [`ConfigError`] for I/O, TOML, literal-secret or validation failures.
+pub fn load(path: &Path, env: &dyn Env, mode: Mode) -> Result<Config, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    load_str(&text, path, env, mode)
+}
+
+/// Loads and validates configuration from a string, using `path` for diagnostics and base paths.
+///
+/// # Errors
+/// Returns [`ConfigError`] for TOML, literal-secret or validation failures.
+pub fn load_str(text: &str, path: &Path, env: &dyn Env, mode: Mode) -> Result<Config, ConfigError> {
+    let raw: toml::Value = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    literal::scan(&raw)?;
+    let mut config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    validate::validate(&config, mode)?;
+    apply_overlays(&mut config, env)?;
+    let base = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    config.ledger.resolve_paths(base);
+    for source in config.signer.values_mut() {
+        source.resolve_paths(base);
+    }
+    for network in &mut config.network {
+        for rpc in &mut network.rpc {
+            rpc.resolve_paths(base);
         }
-        Network::Svm(net) => {
-            let _ = resolve_rpc(&net.chain_id, &net.rpc, lookup)?;
-        }
-        #[cfg(feature = "near")]
-        Network::Near(net) => {
-            let _ = resolve_optional_rpc(&net.chain_id, net.rpc.as_ref(), lookup)?;
-        }
-        #[cfg(feature = "xrpl")]
-        Network::Xrpl(net) => {
-            let _ = resolve_optional_rpc(&net.chain_id, net.rpc.as_ref(), lookup)?;
-        }
-        #[cfg(feature = "hedera")]
-        Network::Hedera(_) => {}
-        #[cfg(feature = "avm")]
-        Network::Avm(net) => {
-            let _ = resolve_algod_token(&net.chain_id, net.algod_token_env.as_deref(), lookup)?;
-        }
-        #[cfg(feature = "aptos")]
-        Network::Aptos(net) => {
-            let _ = resolve_optional_rpc(&net.chain_id, net.rpc.as_ref(), lookup)?;
-        }
-        #[cfg(feature = "keeta")]
-        Network::Keeta(_) => {}
-        #[cfg(feature = "tvm")]
-        Network::Tvm(net) => {
-            let _ = resolve_api_key(&net.chain_id, net.api_key_env.as_deref(), lookup)?;
-        }
-        #[cfg(feature = "stellar")]
-        Network::Stellar(net) => {
-            let _ = resolve_optional_rpc(&net.chain_id, net.rpc.as_ref(), lookup)?;
-        }
-        #[cfg(feature = "concordium")]
-        Network::Concordium(net) => {
-            let _ = resolve_optional_grpc(&net.chain_id, net.grpc.as_ref(), lookup)?;
-        }
-        #[cfg(feature = "experimental-tron")]
-        Network::Tron(net) => {
-            let _ = resolve_rpc(&net.chain_id, &net.rpc, lookup)?;
-        }
+    }
+    Ok(config)
+}
+
+fn apply_overlays(config: &mut Config, env: &dyn Env) -> Result<(), ConfigError> {
+    if let Some(address) = overlay(env, "FACILITATOR_LISTEN")? {
+        config.server.listen = address;
+    }
+    if let Some(address) = overlay(env, "FACILITATOR_METRICS_LISTEN")? {
+        config.server.metrics_listen = address;
     }
     Ok(())
 }
 
-#[cfg(test)]
-mod overlay_tests {
-    use super::*;
-
-    const LOOPBACK: &str = r#"
-[http]
-listen = "127.0.0.1:8080"
-settle_timeout = "30s"
-
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-signers = ["evm_hot"]
-schemes = ["exact"]
-receipt_timeout_secs = 20
-"#;
-
-    #[test]
-    fn overlay_unspecified_listen_without_auth_fails() {
-        let mut cfg = parse_config_toml(LOOPBACK).expect("parse");
-        let err = cfg
-            .overlay_from(&|key| {
-                (key == "FACILITATOR_HTTP_LISTEN").then(|| "0.0.0.0:8080".to_owned())
-            })
-            .expect_err("must require auth");
-        let msg = err.to_string();
-        assert!(msg.contains("non-loopback"), "got {msg}");
-        assert!(msg.contains("[http.auth]"), "got {msg}");
-    }
-
-    #[test]
-    fn overlay_unspecified_listen_with_auth_ok() {
-        let raw = format!("{LOOPBACK}\n[http.auth]\nbearer_env = \"FACILITATOR_API_TOKEN\"\n");
-        let mut cfg = parse_config_toml(&raw).expect("parse");
-        cfg.overlay_from(&|key| {
-            (key == "FACILITATOR_HTTP_LISTEN").then(|| "0.0.0.0:8080".to_owned())
+fn overlay(env: &dyn Env, variable: &'static str) -> Result<Option<SocketAddr>, ConfigError> {
+    env.var(variable)
+        .map(|text| {
+            text.parse::<SocketAddr>()
+                .map_err(|_| ConfigError::EnvOverlay { variable })
         })
-        .expect("auth present");
-        assert_eq!(
-            cfg.http.listen,
-            "0.0.0.0:8080".parse().expect("listen"),
-            "overlay applied"
-        );
-    }
-
-    #[test]
-    fn overlay_absent_keeps_loopback_without_auth() {
-        let mut cfg = parse_config_toml(LOOPBACK).expect("parse");
-        cfg.overlay_from(&|_| None).expect("no overlay");
-        assert!(cfg.http.listen.ip().is_loopback(), "listen stays loopback");
-    }
+        .transpose()
 }

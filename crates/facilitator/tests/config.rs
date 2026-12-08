@@ -1,1229 +1,513 @@
-//! Config schema tests.
+//! Cross-field and type-level configuration tests.
 
-#![allow(
-    unused_crate_dependencies,
-    reason = "integration tests link the package graph"
-)]
-#![allow(
-    clippy::tests_outside_test_module,
-    reason = "integration test binaries put #[test] fns at file scope"
-)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    reason = "idiomatic test-code patterns"
-)]
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
 
-use std::path::PathBuf;
+    use facilitator::config::{Config, ConfigError, Mode, load_str};
+    use facilitator::secret::Env;
 
-use facilitator::{Network, parse_config_toml};
-
-fn repo_file(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
-}
-
-fn evm_doc(extra_network: &str) -> String {
-    format!(
-        r#"
-[http]
-listen = "127.0.0.1:8080"
-settle_timeout = "30s"
-
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-signers = ["evm_hot"]
+    const EVM_NETWORK: &str = r#"
+[[network]]
+id = "eip155:31337"
 schemes = ["exact"]
-receipt_timeout_secs = 20
-{extra_network}
-"#
-    )
-}
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
 
-#[test]
-fn example_toml_parses_evm_exact_and_upto() {
-    let cfg = parse_config_toml(&repo_file("config.example.toml")).expect("example parses");
-    assert_eq!(cfg.networks.len(), 2, "base sepolia + base");
-    let ids: Vec<String> = cfg
-        .networks
-        .iter()
-        .map(|network| network.chain_id().to_string())
-        .collect();
-    assert_eq!(
-        ids,
-        ["eip155:84532".to_owned(), "eip155:8453".to_owned()],
-        "TOML appearance order"
-    );
-    for network in &cfg.networks {
-        assert_eq!(network.chain_id().namespace(), "eip155", "evm only");
-        assert_eq!(
-            network.schemes(),
-            &["exact".to_owned(), "upto".to_owned()],
-            "exact+upto"
+[network.evm]
+confirmations = 1
+legacy = false
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+"#;
+
+    const BASELINE: &str = r#"
+[server]
+listen = "127.0.0.1:8402"
+metrics_listen = "127.0.0.1:9402"
+max_body_bytes = 65536
+request_timeout = "30s"
+
+[settle]
+timeout = "20s"
+backoff_initial = "500ms"
+backoff_max = "4s"
+max_in_flight = 256
+shutdown_grace = "25s"
+
+[ledger]
+backend = "sqlite"
+path = "ledger.db"
+capacity = 10000
+busy_timeout = "2s"
+
+[auth]
+required = true
+
+[[auth.key]]
+id = "seller-a"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+networks = ["eip155:31337"]
+rate = 600
+
+[limits]
+ip_rate = 1200
+ip_prefix_v4 = 32
+ip_prefix_v6 = 64
+max_clients = 65536
+trusted_proxy_hops = 0
+
+[limits.svm.ata_sponsorship]
+enabled = false
+
+[signer.evm-hot]
+kind = "env"
+var = "EVM_KEY"
+
+[[network]]
+id = "eip155:31337"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC" }]
+rpc_timeout = "5s"
+
+[network.evm]
+confirmations = 1
+legacy = false
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "10000000000000000"
+"#;
+
+    struct FakeEnv(HashMap<String, String>);
+
+    impl Env for FakeEnv {
+        fn var(&self, name: &str) -> Option<String> {
+            self.0.get(name).cloned()
+        }
+    }
+
+    fn parse(text: &str) -> Result<Config, ConfigError> {
+        parse_mode(text, Mode { dev: false })
+    }
+
+    fn parse_mode(text: &str, mode: Mode) -> Result<Config, ConfigError> {
+        let env = FakeEnv(HashMap::new());
+        load_str(text, Path::new("facilitator.toml"), &env, mode)
+    }
+
+    fn accept(text: &str) {
+        assert!(parse(text).is_ok());
+    }
+
+    fn refuse(text: &str) -> ConfigError {
+        parse(text).unwrap_err()
+    }
+
+    fn refuse_parse(text: &str, needle: &str) {
+        let error = refuse(text);
+        assert!(matches!(error, ConfigError::Parse { .. }));
+        assert!(
+            error.to_string().contains(needle),
+            "error missing {needle}: {error}"
         );
     }
-}
 
-#[test]
-fn example_toml_has_no_live_solana_tables() {
-    let raw = repo_file("config.example.toml");
-    assert!(
-        !raw.contains("[network.\"solana:"),
-        "Solana live tables belong in config.example.full.toml"
-    );
-}
-
-#[test]
-fn full_example_parses_as_documentation() {
-    let cfg = parse_config_toml(&repo_file("config.example.full.toml")).expect("full parses");
-    let has_solana = cfg
-        .networks
-        .iter()
-        .any(|net| net.chain_id().namespace() == "solana");
-    assert!(has_solana, "full example includes SVM exact+upto");
-    let svm = cfg.networks.iter().find_map(|net| {
-        if let Network::Svm(svm) = net {
-            Some(svm)
-        } else {
-            None
-        }
-    });
-    let svm = svm.expect("solana network");
-    assert_eq!(
-        svm.schemes,
-        ["exact".to_owned(), "upto".to_owned()],
-        "SVM exact+upto"
-    );
-    assert_eq!(
-        cfg.scheme.svm.upto.max_channel_lifetime_secs,
-        Some(3_600),
-        "full example sets SVM upto lifetime"
-    );
-    assert_eq!(svm.max_compute_unit_limit, 200_000, "network CU limit");
-    assert_eq!(svm.max_compute_unit_price, None, "SDK default CU price");
-    let evm_schemes = cfg.networks.iter().filter_map(|net| {
-        if let Network::Evm(evm) = net {
-            Some(evm.schemes.as_slice())
-        } else {
-            None
-        }
-    });
-    for schemes in evm_schemes {
-        assert_eq!(
-            schemes,
-            ["exact".to_owned(), "upto".to_owned()].as_slice(),
-            "full example EVM is exact+upto"
-        );
+    fn memory_ledger(text: &str) -> String {
+        text.replace(
+            "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
+            "backend = \"memory\"\ncapacity = 10000",
+        )
     }
-}
 
-#[test]
-fn rejects_schemes_array() {
-    let err = parse_config_toml("[[schemes]]\nid = \"eip155-exact\"\n").unwrap_err();
-    assert!(err.to_string().contains("delete [[schemes]]"), "got {err}");
-}
+    #[test]
+    fn c1_max_body_bytes_bound() {
+        let boundary = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262144");
+        accept(&boundary);
+        let text = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262145");
+        assert!(matches!(refuse(&text), ConfigError::MaxBodyBytes));
+    }
 
-#[test]
-fn rejects_old_signers_table() {
-    let raw = r#"
-[signers]
-evm = ["$EVM_SIGNER_PRIVATE_KEY"]
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-signers = ["evm_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(err.to_string().contains("delete [signers]"), "got {err}");
-}
+    #[test]
+    fn c2_request_timeout_exceeds_settle_timeout() {
+        let boundary =
+            BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"20001ms\"");
+        accept(&boundary);
+        let text = BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"20s\"");
+        assert!(matches!(refuse(&text), ConfigError::RequestTimeout));
+    }
 
-#[test]
-fn rejects_settlement_mode() {
-    let raw = r#"
-settlement_mode = "sequential"
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-signers = ["evm_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(err.to_string().contains("settlement_mode"), "got {err}");
-}
+    #[test]
+    fn c3_sqlite_busy_timeout_fits_settle_timeout() {
+        let boundary = BASELINE.replace("busy_timeout = \"2s\"", "busy_timeout = \"19999ms\"");
+        accept(&boundary);
+        let text = BASELINE.replace("busy_timeout = \"2s\"", "busy_timeout = \"20s\"");
+        assert!(matches!(refuse(&text), ConfigError::SettleBusyTimeout));
+    }
 
-#[test]
-fn rejects_literal_hex_key() {
-    let raw = r#"
-[signer.evm_hot]
-source = "env"
-env = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-signers = ["evm_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(err.to_string().contains("private-key literal"), "got {err}");
-}
+    #[test]
+    fn c4_rpc_budget_fits_settle_timeout() {
+        let timeout = BASELINE.replace("rpc_timeout = \"5s\"", "rpc_timeout = \"6s\"");
+        let boundary = timeout.replacen("timeout = \"20s\"", "timeout = \"20001ms\"", 1);
+        accept(&boundary);
+        assert!(matches!(
+            refuse(&timeout),
+            ConfigError::RpcBudget { index: 0 }
+        ));
+    }
 
-#[test]
-fn unknown_scheme_name_fails() {
-    let raw = evm_doc("").replace("schemes = [\"exact\"]", "schemes = [\"not-a-scheme\"]");
-    let err = parse_config_toml(&raw).unwrap_err();
-    assert!(
-        err.to_string().contains("unknown scheme 'not-a-scheme'"),
-        "got {err}"
-    );
-}
+    #[test]
+    fn c5_backoff_ordering() {
+        let boundary = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"500ms\"");
+        accept(&boundary);
+        let text = BASELINE.replace("backoff_max = \"4s\"", "backoff_max = \"20s\"");
+        assert!(matches!(refuse(&text), ConfigError::BackoffOrder));
+    }
 
-#[test]
-fn upto_scheme_name_is_known() {
-    let raw = evm_doc("").replace("schemes = [\"exact\"]", "schemes = [\"exact\", \"upto\"]");
-    parse_config_toml(&raw).expect("upto is a known EVM scheme name");
-}
+    #[test]
+    fn c6_shutdown_grace_exceeds_rpc_budget() {
+        let boundary = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"17001ms\"");
+        accept(&boundary);
+        let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"17s\"");
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::ShutdownGraceBelowRpcBudget { index: 0 }
+        ));
+    }
 
-#[test]
-fn omitted_schemes_fails() {
-    let raw = r#"
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-signers = ["evm_hot"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("schemes"),
-        "omitted schemes must fail, got {err}"
-    );
-}
+    #[test]
+    fn c7_memory_ledger_requires_dev() {
+        let text = memory_ledger(BASELINE);
+        assert!(parse_mode(&text, Mode { dev: true }).is_ok());
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::MemoryLedgerRequiresDev
+        ));
+    }
 
-#[test]
-fn empty_networks_fails() {
-    let err = parse_config_toml("[http]\nlisten = \"127.0.0.1:8080\"\n").unwrap_err();
-    assert!(err.to_string().contains("empty [network]"), "got {err}");
-}
+    #[test]
+    fn c8_disabled_auth_requires_dev_or_anonymous() {
+        let anonymous = BASELINE.replace(
+            "required = true",
+            "required = false\nallow_anonymous = true",
+        );
+        accept(&anonymous);
+        let dev = BASELINE.replace("required = true", "required = false");
+        assert!(parse_mode(&dev, Mode { dev: true }).is_ok());
+        assert!(matches!(
+            refuse(&dev),
+            ConfigError::AuthDisabledRequiresDevOrAnonymous
+        ));
+        let conflict =
+            BASELINE.replace("required = true", "required = true\nallow_anonymous = true");
+        assert!(matches!(
+            refuse(&conflict),
+            ConfigError::AnonymousWithRequiredAuth
+        ));
+    }
 
-#[test]
-fn unknown_namespace_fails() {
-    let raw = r#"
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-[network."foo:bar"]
-rpc = "https://example.com"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("unknown CAIP-2 namespace"),
-        "got {err}"
-    );
-}
+    #[test]
+    fn c9_required_auth_needs_enabled_key() {
+        accept(BASELINE);
+        let text = BASELINE.replace("rate = 600", "rate = 600\nenabled = false");
+        assert!(matches!(refuse(&text), ConfigError::NoEnabledAuthKeys));
+    }
 
-#[cfg(not(feature = "near"))]
-#[test]
-fn compiled_out_near_fails() {
-    let raw = r#"
-[signer.near_relayer]
-source = "env"
-env = "NEAR_KEY"
-[network."near:testnet"]
-relayers = [{ account_id = "relayer.testnet", signer = "near_relayer" }]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'near'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features near"), "got {err}");
-}
+    #[test]
+    fn c10_key_ids_and_digests_are_unique() {
+        accept(BASELINE);
+        let duplicate_id = format!(
+            "{BASELINE}\n[[auth.key]]\nid=\"seller-a\"\nsha256=\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"\nnetworks=[\"eip155:31337\"]\nrate=10\n"
+        );
+        assert!(matches!(
+            refuse(&duplicate_id),
+            ConfigError::DuplicateKeyId { first: 0, index: 1 }
+        ));
+        let duplicate_digest = format!(
+            "{BASELINE}\n[[auth.key]]\nid=\"seller-b\"\nsha256=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nnetworks=[\"eip155:31337\"]\nrate=10\n"
+        );
+        assert!(matches!(
+            refuse(&duplicate_digest),
+            ConfigError::DuplicateKeyDigest { first: 0, index: 1 }
+        ));
+    }
 
-#[cfg(feature = "near")]
-#[test]
-fn near_optional_rpc_omit_ok() {
-    let raw = r#"
-[signer.near_relayer]
-source = "env"
-env = "NEAR_KEY"
-[network."near:testnet"]
-relayers = [{ account_id = "relayer.testnet", signer = "near_relayer" }]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit rpc");
-    let near = cfg.networks.iter().find_map(|net| {
-        if let Network::Near(near) = net {
-            Some(near)
-        } else {
-            None
-        }
-    });
-    let near = near.expect("near network");
-    assert!(near.rpc.is_none(), "omit = SDK default");
-    assert_eq!(
-        near.relayer_signer_names,
-        ["near_relayer".to_owned()],
-        "relayer signer"
-    );
-}
-
-#[cfg(feature = "near")]
-#[test]
-fn near_rpc_and_rpc_env_are_exclusive() {
-    let raw = r#"
-[signer.near_relayer]
-source = "env"
-env = "NEAR_KEY"
-[network."near:testnet"]
-rpc = "http://127.0.0.1:1"
-rpc_env = "NEAR_RPC"
-relayers = [{ account_id = "relayer.testnet", signer = "near_relayer" }]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("at most one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(not(feature = "xrpl"))]
-#[test]
-fn compiled_out_xrpl_fails() {
-    let raw = r#"
-[network."xrpl:1"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'xrpl'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features xrpl"), "got {err}");
-}
-
-#[cfg(feature = "xrpl")]
-#[test]
-fn xrpl_optional_rpc_omit_ok() {
-    let raw = r#"
-[network."xrpl:1"]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit rpc");
-    let xrpl = cfg.networks.iter().find_map(|net| {
-        if let Network::Xrpl(xrpl) = net {
-            Some(xrpl)
-        } else {
-            None
-        }
-    });
-    let xrpl = xrpl.expect("xrpl network");
-    assert!(xrpl.rpc.is_none(), "omit = SDK default");
-    assert!(
-        cfg.networks
-            .iter()
-            .any(|net| net.chain_id().namespace() == "xrpl" && net.signer_names().is_empty()),
-        "no hot wallet"
-    );
-}
-
-#[cfg(feature = "xrpl")]
-#[test]
-fn xrpl_rpc_and_rpc_env_are_exclusive() {
-    let raw = r#"
-[network."xrpl:1"]
-rpc = "http://127.0.0.1:1"
-rpc_env = "XRPL_RPC"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("at most one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(feature = "xrpl")]
-#[test]
-fn xrpl_rejects_signers() {
-    let raw = r#"
-[signer.xrpl_hot]
-source = "env"
-env = "XRPL_KEY"
-[network."xrpl:1"]
-signers = ["xrpl_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("XRPL has no hot wallet"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("`signers`"), "got {err}");
-}
-
-#[cfg(feature = "xrpl")]
-#[test]
-fn xrpl_rejects_fee_payer() {
-    let raw = r#"
-[signer.xrpl_hot]
-source = "env"
-env = "XRPL_KEY"
-[network."xrpl:1"]
-fee_payer = "xrpl_hot"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("XRPL has no hot wallet"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("`fee_payer`"), "got {err}");
-}
-
-#[cfg(not(feature = "hedera"))]
-#[test]
-fn compiled_out_hedera_fails() {
-    let raw = r#"
-[signer.hedera_fee]
-source = "env"
-env = "HEDERA_KEY"
-[network."hedera:testnet"]
-fee_payers = [{ account_id = "0.0.5001", signer = "hedera_fee" }]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'hedera'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features hedera"), "got {err}");
-}
-
-#[cfg(feature = "hedera")]
-#[test]
-fn hedera_parses_fee_payers() {
-    let raw = r#"
-[signer.hedera_fee]
-source = "env"
-env = "HEDERA_KEY"
-[network."hedera:testnet"]
-fee_payers = [{ account_id = "0.0.5001", signer = "hedera_fee" }]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("hedera");
-    let hedera = cfg.networks.iter().find_map(|net| {
-        if let Network::Hedera(hedera) = net {
-            Some(hedera)
-        } else {
-            None
-        }
-    });
-    let hedera = hedera.expect("hedera network");
-    assert_eq!(
-        hedera.fee_payer_signer_names,
-        ["hedera_fee".to_owned()],
-        "fee payer"
-    );
-    assert_eq!(
-        hedera.alias_policy,
-        facilitator::HederaAliasPolicy::Reject,
-        "default"
-    );
-    assert_eq!(hedera.node_url, None, "omit node_url");
-}
-
-#[cfg(feature = "hedera")]
-#[test]
-fn hedera_node_url_host_port_ok() {
-    let raw = r#"
-[signer.hedera_fee]
-source = "env"
-env = "HEDERA_KEY"
-[network."hedera:testnet"]
-fee_payers = [{ account_id = "0.0.5001", signer = "hedera_fee" }]
-schemes = ["exact"]
-node_url = "0.testnet.hedera.com:50211"
-"#;
-    let cfg = parse_config_toml(raw).expect("host:port");
-    let hedera = cfg.networks.iter().find_map(|net| {
-        if let Network::Hedera(hedera) = net {
-            Some(hedera)
-        } else {
-            None
-        }
-    });
-    let hedera = hedera.expect("hedera network");
-    assert_eq!(
-        hedera.node_url.as_deref(),
-        Some("0.testnet.hedera.com:50211"),
-        "gRPC host:port"
-    );
-}
-
-#[cfg(feature = "hedera")]
-#[test]
-fn hedera_node_url_https_rejected() {
-    let raw = r#"
-[signer.hedera_fee]
-source = "env"
-env = "HEDERA_KEY"
-[network."hedera:testnet"]
-fee_payers = [{ account_id = "0.0.5001", signer = "hedera_fee" }]
-schemes = ["exact"]
-node_url = "https://testnet.hedera.com"
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("`node_url` must be host:port"),
-        "got {err}"
-    );
-}
-
-#[cfg(not(feature = "avm"))]
-#[test]
-fn compiled_out_avm_fails() {
-    let raw = r#"
-[signer.algo_hot]
-source = "env"
-env = "ALGORAND_KEY"
-[network."algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe"]
-signers = ["algo_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'algorand'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features avm"), "got {err}");
-}
-
-#[cfg(feature = "avm")]
-#[test]
-fn avm_optional_algod_omit_ok() {
-    let raw = r#"
-[signer.algo_hot]
-source = "env"
-env = "ALGORAND_KEY"
-[network."algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe"]
-signers = ["algo_hot"]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit algod");
-    let avm = cfg.networks.iter().find_map(|net| {
-        if let Network::Avm(avm) = net {
-            Some(avm)
-        } else {
-            None
-        }
-    });
-    let avm = avm.expect("avm network");
-    assert!(avm.algod_url.is_none(), "omit algod_url");
-    assert!(avm.algod_token_env.is_none(), "omit token");
-}
-
-#[cfg(not(feature = "aptos"))]
-#[test]
-fn compiled_out_aptos_names_feature() {
-    let raw = r#"
-[signer.aptos_hot]
-source = "env"
-env = "APTOS_KEY"
-[network."aptos:1"]
-fee_payers = ["aptos_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'aptos'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features aptos"), "got {err}");
-}
-
-#[cfg(feature = "aptos")]
-#[test]
-fn aptos_optional_rpc_omit_ok() {
-    let raw = r#"
-[signer.aptos_hot]
-source = "env"
-env = "APTOS_KEY"
-[network."aptos:1"]
-fee_payers = ["aptos_hot"]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit rpc");
-    let aptos = cfg.networks.iter().find_map(|net| {
-        if let Network::Aptos(aptos) = net {
-            Some(aptos)
-        } else {
-            None
-        }
-    });
-    let aptos = aptos.expect("aptos network");
-    assert!(aptos.rpc.is_none(), "omit = SDK default");
-    assert!(aptos.sponsor_transactions, "provider default true");
-    assert_eq!(
-        aptos.fee_payers,
-        ["aptos_hot".to_owned()],
-        "fee payer names"
-    );
-}
-
-#[cfg(feature = "aptos")]
-#[test]
-fn aptos_rpc_and_rpc_env_are_exclusive() {
-    let raw = r#"
-[signer.aptos_hot]
-source = "env"
-env = "APTOS_KEY"
-[network."aptos:1"]
-rpc = "http://127.0.0.1:1"
-rpc_env = "APTOS_RPC"
-fee_payers = ["aptos_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("at most one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(not(feature = "keeta"))]
-#[test]
-fn compiled_out_keeta_names_feature() {
-    let raw = r#"
-[signer.keeta_hot]
-source = "env"
-env = "KEETA_KEY"
-[network."keeta:1413829460"]
-signer = "keeta_hot"
-indices = [0]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'keeta'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features keeta"), "got {err}");
-}
-
-#[cfg(feature = "keeta")]
-#[test]
-fn keeta_parses_signer_and_indices() {
-    let raw = r#"
-[signer.keeta_hot]
-source = "env"
-env = "KEETA_KEY"
-[network."keeta:1413829460"]
-signer = "keeta_hot"
-indices = [0, 1]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("keeta");
-    let keeta = cfg.networks.iter().find_map(|net| {
-        if let Network::Keeta(keeta) = net {
-            Some(keeta)
-        } else {
-            None
-        }
-    });
-    let keeta = keeta.expect("keeta network");
-    assert_eq!(keeta.signer, "keeta_hot", "named signer");
-    assert_eq!(keeta.indices, [0, 1], "derivation indices");
-}
-
-#[cfg(feature = "keeta")]
-#[test]
-fn keeta_rejects_rpc() {
-    let raw = r#"
-[signer.keeta_hot]
-source = "env"
-env = "KEETA_KEY"
-[network."keeta:1413829460"]
-rpc = "http://127.0.0.1:1"
-signer = "keeta_hot"
-indices = [0]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(err.to_string().contains("Keeta has no RPC"), "got {err}");
-    assert!(err.to_string().contains("`rpc`"), "got {err}");
-}
-
-#[cfg(feature = "keeta")]
-#[test]
-fn keeta_rejects_rpc_env() {
-    let raw = r#"
-[signer.keeta_hot]
-source = "env"
-env = "KEETA_KEY"
-[network."keeta:1413829460"]
-rpc_env = "KEETA_RPC"
-signer = "keeta_hot"
-indices = [0]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(err.to_string().contains("Keeta has no RPC"), "got {err}");
-    assert!(err.to_string().contains("`rpc_env`"), "got {err}");
-}
-
-#[cfg(not(feature = "tvm"))]
-#[test]
-fn compiled_out_tvm_names_feature() {
-    let raw = r#"
-[signer.tvm_hot]
-source = "env"
-env = "TVM_KEY"
-[network."tvm:-3"]
-signer = "tvm_hot"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'tvm'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features tvm"), "got {err}");
-}
-
-#[cfg(feature = "tvm")]
-#[test]
-fn tvm_optional_url_omit_ok() {
-    let raw = r#"
-[signer.tvm_hot]
-source = "env"
-env = "TVM_KEY"
-[network."tvm:-3"]
-signer = "tvm_hot"
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit url");
-    let tvm = cfg.networks.iter().find_map(|net| {
-        if let Network::Tvm(tvm) = net {
-            Some(tvm)
-        } else {
-            None
-        }
-    });
-    let tvm = tvm.expect("tvm network");
-    assert!(tvm.provider_base_url.is_none(), "omit = Toncenter default");
-    assert_eq!(tvm.signer, "tvm_hot", "named signer");
-}
-
-#[cfg(feature = "tvm")]
-#[test]
-fn tvm_provider_base_url_and_rpc_are_exclusive() {
-    let raw = r#"
-[signer.tvm_hot]
-source = "env"
-env = "TVM_KEY"
-[network."tvm:-3"]
-provider_base_url = "http://127.0.0.1:1"
-rpc = "http://127.0.0.1:2"
-signer = "tvm_hot"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("at most one of `provider_base_url` or `rpc`"),
-        "got {err}"
-    );
-}
-
-#[cfg(not(feature = "stellar"))]
-#[test]
-fn compiled_out_stellar_names_feature() {
-    let raw = r#"
-[signer.stellar_hot]
-source = "env"
-env = "STELLAR_KEY"
-[network."stellar:testnet"]
-signers = ["stellar_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'stellar'"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("--features stellar"), "got {err}");
-}
-
-#[cfg(feature = "stellar")]
-#[test]
-fn stellar_testnet_optional_rpc_omit_ok() {
-    let raw = r#"
-[signer.stellar_hot]
-source = "env"
-env = "STELLAR_KEY"
-[network."stellar:testnet"]
-signers = ["stellar_hot"]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit rpc");
-    let stellar = cfg.networks.iter().find_map(|net| {
-        if let Network::Stellar(stellar) = net {
-            Some(stellar)
-        } else {
-            None
-        }
-    });
-    let stellar = stellar.expect("stellar network");
-    assert!(stellar.rpc.is_none(), "omit = SDK default on testnet");
-}
-
-#[cfg(feature = "stellar")]
-#[test]
-fn stellar_pubnet_requires_rpc() {
-    let raw = r#"
-[signer.stellar_hot]
-source = "env"
-env = "STELLAR_KEY"
-[network."stellar:pubnet"]
-signers = ["stellar_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("requires `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-    assert!(err.to_string().contains("pubnet"), "got {err}");
-}
-
-#[cfg(feature = "stellar")]
-#[test]
-fn stellar_rpc_and_rpc_env_are_exclusive() {
-    let raw = r#"
-[signer.stellar_hot]
-source = "env"
-env = "STELLAR_KEY"
-[network."stellar:testnet"]
-rpc = "http://127.0.0.1:1"
-rpc_env = "STELLAR_RPC"
-signers = ["stellar_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("at most one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(not(feature = "concordium"))]
-#[test]
-fn compiled_out_ccd_names_feature() {
-    let raw = r#"
-[signer.ccd_hot]
-source = "env"
-env = "CCD_KEY"
-[network."ccd:4221332d34e1694168c2a0c0b3fd0f27"]
-signers = [{ address = "2xdTv8awN1BjgYEw8W1BVXVtiEwG2b29U8KoZQqJrDuEqddseE", signer = "ccd_hot" }]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'ccd'"),
-        "got {err}"
-    );
-    assert!(
-        err.to_string().contains("--features concordium"),
-        "got {err}"
-    );
-}
-
-#[cfg(feature = "concordium")]
-#[test]
-fn ccd_optional_grpc_omit_ok() {
-    let raw = r#"
-[signer.ccd_hot]
-source = "env"
-env = "CCD_KEY"
-[network."ccd:4221332d34e1694168c2a0c0b3fd0f27"]
-signers = [{ address = "2xdTv8awN1BjgYEw8W1BVXVtiEwG2b29U8KoZQqJrDuEqddseE", signer = "ccd_hot" }]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("omit grpc");
-    let ccd = cfg.networks.iter().find_map(|net| {
-        if let Network::Concordium(ccd) = net {
-            Some(ccd)
-        } else {
-            None
-        }
-    });
-    let ccd = ccd.expect("ccd network");
-    assert!(ccd.grpc.is_none(), "omit = default_grpc_https");
-    assert_eq!(ccd.signer_names, ["ccd_hot".to_owned()], "flattened signer");
-    assert_eq!(
-        ccd.signers[0].address, "2xdTv8awN1BjgYEw8W1BVXVtiEwG2b29U8KoZQqJrDuEqddseE",
-        "address required"
-    );
-}
-
-#[cfg(feature = "concordium")]
-#[test]
-fn ccd_grpc_and_grpc_env_are_exclusive() {
-    let raw = r#"
-[signer.ccd_hot]
-source = "env"
-env = "CCD_KEY"
-[network."ccd:4221332d34e1694168c2a0c0b3fd0f27"]
-grpc = "http://127.0.0.1:1"
-grpc_env = "CCD_GRPC"
-signers = [{ address = "2xdTv8awN1BjgYEw8W1BVXVtiEwG2b29U8KoZQqJrDuEqddseE", signer = "ccd_hot" }]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("at most one of `grpc` or `grpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(feature = "concordium")]
-#[test]
-fn ccd_requires_address_and_signer() {
-    let raw = r#"
-[signer.ccd_hot]
-source = "env"
-env = "CCD_KEY"
-[network."ccd:4221332d34e1694168c2a0c0b3fd0f27"]
-signers = [{ signer = "ccd_hot" }]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("invalid [network.\"ccd:4221332d34e1694168c2a0c0b3fd0f27\"]"),
-        "got {err}"
-    );
-}
-
-#[cfg(not(feature = "experimental-tron"))]
-#[test]
-fn compiled_out_tron_names_feature() {
-    let raw = r#"
-[signer.tron_hot]
-source = "env"
-env = "TRON_KEY"
-[network."tron:0x2b6653dc"]
-rpc = "https://api.trongrid.io"
-signer = "tron_hot"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string().contains("compiled-out family 'tron'"),
-        "got {err}"
-    );
-    assert!(
-        err.to_string().contains("--features experimental-tron"),
-        "got {err}"
-    );
-}
-
-#[cfg(feature = "experimental-tron")]
-#[test]
-fn tron_requires_exactly_one_rpc() {
-    let raw = r#"
-[signer.tron_hot]
-source = "env"
-env = "TRON_KEY"
-[network."tron:0x2b6653dc"]
-signer = "tron_hot"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("exactly one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(feature = "experimental-tron")]
-#[test]
-fn tron_rpc_and_rpc_env_are_exclusive() {
-    let raw = r#"
-[signer.tron_hot]
-source = "env"
-env = "TRON_KEY"
-[network."tron:0x2b6653dc"]
-rpc = "http://127.0.0.1:1"
-rpc_env = "TRON_RPC"
-signer = "tron_hot"
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("exactly one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[cfg(feature = "experimental-tron")]
-#[test]
-fn tron_parses_rpc() {
-    let raw = r#"
-[signer.tron_hot]
-source = "env"
-env = "TRON_KEY"
-[network."tron:0x2b6653dc"]
-rpc = "http://127.0.0.1:1"
-signer = "tron_hot"
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("parse tron");
-    let tron = cfg.networks.iter().find_map(|net| {
-        if let Network::Tron(tron) = net {
-            Some(tron)
-        } else {
-            None
-        }
-    });
-    let tron = tron.expect("tron network");
-    assert_eq!(tron.signer, "tron_hot", "signer name");
-    assert_eq!(tron.schemes, ["exact".to_owned()], "exact only");
-    assert!(tron.fee_limit.is_none(), "compose default fee_limit");
-    assert!(
-        matches!(tron.rpc, facilitator::RpcConfig::Literal(_)),
-        "literal rpc"
-    );
-}
-
-#[test]
-fn casper_is_always_unhostable() {
-    let raw = r#"
-[network."casper:casper"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("casper exact cannot be hosted"), "got {err}");
-    assert!(msg.contains("remote HTTP client"), "got {err}");
-    assert!(
-        !msg.contains("rebuild with --features"),
-        "casper must not suggest a Cargo feature, got {err}"
-    );
-    assert!(!msg.contains("extra-casper"), "got {err}");
-}
-
-#[test]
-fn rpc_and_rpc_env_are_exclusive() {
-    let raw = r#"
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-[network."eip155:84532"]
-rpc = ["https://sepolia.base.org"]
-rpc_env = "BASE_SEPOLIA_RPC"
-signers = ["evm_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("exactly one of `rpc` or `rpc_env`"),
-        "got {err}"
-    );
-}
-
-#[test]
-fn rpc_object_unknown_field_fails() {
-    let raw = r#"
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-[network."eip155:84532"]
-rpc = [{ http = "https://sepolia.base.org", rate_limt = 50 }]
-signers = ["evm_hot"]
-schemes = ["exact"]
-"#;
-    let err = parse_config_toml(raw).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("invalid [network.\"eip155:84532\"]"),
-        "got {err}"
-    );
-}
-
-#[test]
-fn empty_env_secret_fails() {
-    let src = facilitator::SecretSource::Env {
-        env: "FACILITATOR_EVM_KEY".to_owned(),
-    };
-    let err = src
-        .resolve(&|_| Some("  \n".to_owned()))
-        .expect_err("empty env");
-    assert!(err.to_string().contains("is empty"), "got {err}");
-}
-
-#[test]
-fn rpc_object_form_parses() {
-    let raw = r#"
-[signer.evm_hot]
-source = "env"
-env = "FACILITATOR_EVM_KEY"
-[network."eip155:84532"]
-rpc = [{ http = "https://sepolia.base.org", rate_limit = 50 }]
-signers = ["evm_hot"]
-schemes = ["exact"]
-"#;
-    let cfg = parse_config_toml(raw).expect("object rpc");
-    match cfg.networks.first() {
-        Some(Network::Evm(evm)) => match &evm.rpc {
-            facilitator::RpcConfig::Literal(endpoints) => {
-                assert_eq!(endpoints.len(), 1, "one endpoint");
-                assert_eq!(endpoints[0].rate_limit, Some(50), "rate limit");
+    #[test]
+    fn c11_key_patterns_match_configured_networks() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("networks = [\"eip155:31337\"]", "networks = []");
+        assert!(matches!(
+            refuse(&empty),
+            ConfigError::EmptyKeyNetworks { index: 0 }
+        ));
+        let unmatched =
+            BASELINE.replace("networks = [\"eip155:31337\"]", "networks = [\"eip155:1\"]");
+        assert!(matches!(
+            refuse(&unmatched),
+            ConfigError::KeyNetworkUnmatched {
+                key_index: 0,
+                pattern_index: 0
             }
-            facilitator::RpcConfig::Env(env) => panic!("expected literal rpc, got env {env}"),
-        },
-        other => panic!("expected evm, got {other:?}"),
+        ));
     }
-}
 
-#[test]
-fn resolve_secrets_reads_env_lookup() {
-    let cfg = parse_config_toml(&repo_file("config.example.toml")).expect("parse");
-    cfg.resolve_secrets(&|key| match key {
-        "FACILITATOR_EVM_KEY" => Some("not-logged".to_owned()),
-        "FACILITATOR_API_TOKEN" => Some("not-logged-token".to_owned()),
-        _ => None,
-    })
-    .expect("lookup supplies the env signer and bearer");
-}
+    #[test]
+    fn c12_at_least_one_unique_network() {
+        accept(BASELINE);
+        let none = BASELINE.replace(EVM_NETWORK, "");
+        assert!(matches!(refuse(&none), ConfigError::NoNetworks));
+        let duplicate = format!("{BASELINE}\n{EVM_NETWORK}");
+        assert!(matches!(
+            refuse(&duplicate),
+            ConfigError::DuplicateNetwork { first: 0, index: 1 }
+        ));
+    }
 
-#[test]
-fn resolve_secrets_missing_env_fails() {
-    let cfg = parse_config_toml(&repo_file("config.example.toml")).expect("parse");
-    let err = cfg.resolve_secrets(&|_| None).unwrap_err();
-    assert!(err.to_string().contains("FACILITATOR_EVM_KEY"), "got {err}");
-}
+    #[test]
+    fn c13_schemes_nonempty_unique_exact() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("schemes = [\"exact\"]", "schemes = []");
+        assert!(matches!(
+            refuse(&empty),
+            ConfigError::EmptySchemes { index: 0 }
+        ));
+        let duplicate =
+            BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"exact\", \"exact\"]");
+        assert!(matches!(
+            refuse(&duplicate),
+            ConfigError::DuplicateScheme {
+                index: 0,
+                scheme_index: 1
+            }
+        ));
+        let unsupported = BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"upto\"]");
+        assert!(matches!(
+            refuse(&unsupported),
+            ConfigError::UnsupportedScheme {
+                index: 0,
+                scheme_index: 0
+            }
+        ));
+    }
 
-#[test]
-fn discovery_enabled_fails() {
-    let raw = evm_doc("[discovery]\nenabled = true\n");
-    let err = parse_config_toml(&raw).unwrap_err();
-    assert!(err.to_string().contains("discovery.enabled"), "got {err}");
-}
+    #[test]
+    fn c14_signer_references_are_complete() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("signers = [\"evm-hot\"]", "signers = []");
+        assert!(matches!(
+            refuse(&empty),
+            ConfigError::EmptyNetworkSigners { index: 0 }
+        ));
+        let duplicate = BASELINE.replace(
+            "signers = [\"evm-hot\"]",
+            "signers = [\"evm-hot\", \"evm-hot\"]",
+        );
+        assert!(matches!(
+            refuse(&duplicate),
+            ConfigError::DuplicateNetworkSigner {
+                index: 0,
+                signer_index: 1
+            }
+        ));
+        let undefined = BASELINE.replace("signers = [\"evm-hot\"]", "signers = [\"missing\"]");
+        assert!(matches!(
+            refuse(&undefined),
+            ConfigError::UndefinedSigner {
+                index: 0,
+                signer_index: 0
+            }
+        ));
+        let unreferenced = format!("{BASELINE}\n[signer.extra]\nkind=\"env\"\nvar=\"EXTRA_KEY\"\n");
+        assert!(matches!(
+            refuse(&unreferenced),
+            ConfigError::UnreferencedSigner { .. }
+        ));
+    }
 
-#[test]
-fn receipt_timeout_must_fit_settle() {
-    let raw = evm_doc("").replace("receipt_timeout_secs = 20", "receipt_timeout_secs = 29");
-    let err = parse_config_toml(&raw).unwrap_err();
-    assert!(
-        err.to_string().contains("receipt_timeout_secs"),
-        "got {err}"
+    fn solana_network(signers: &str, rpc: &str) -> String {
+        format!(
+            "\n[[network]]\nid=\"solana:11111111111111111111111111111111\"\nschemes=[\"exact\"]\nsigners=[{signers}]\nrpc=[{rpc}]\nrpc_timeout=\"5s\"\n\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
+        )
+    }
+
+    #[test]
+    fn c15_signer_cannot_cross_families() {
+        accept(BASELINE);
+        let text = format!(
+            "{BASELINE}{}",
+            solana_network("\"evm-hot\"", "{ url_env = \"SVM_RPC\" }")
+        );
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::MixedSignerFamily { .. }
+        ));
+    }
+
+    #[test]
+    fn c16_rpc_nonempty_and_solana_singleton() {
+        accept(BASELINE);
+        let empty = BASELINE.replace("rpc = [{ url_env = \"EVM_RPC\" }]", "rpc = []");
+        assert!(matches!(refuse(&empty), ConfigError::EmptyRpc { index: 0 }));
+        let svm_signer = "\n[signer.svm-hot]\nkind=\"env\"\nvar=\"SVM_KEY\"\n";
+        let text = format!(
+            "{BASELINE}{svm_signer}{}",
+            solana_network(
+                "\"svm-hot\"",
+                "{ url_env = \"SVM_RPC\" }, { url_env = \"SVM_RPC_TWO\" }"
+            )
+        );
+        refuse_parse(&text, "solana network rpc must contain exactly one entry");
+    }
+
+    #[test]
+    fn c17_namespace_and_family_table_correspond() {
+        accept(BASELINE);
+        let unsupported = BASELINE.replace("id = \"eip155:31337\"", "id = \"cosmos:31337\"");
+        refuse_parse(&unsupported, "unsupported namespace");
+        let missing = BASELINE.replace(
+        "\n[network.evm]\nconfirmations = 1\nlegacy = false\nmax_fee_per_gas = \"100000000000\"\nmax_priority_fee_per_gas = \"2000000000\"\ngas_cap = 2000000\nmin_native_balance = \"10000000000000000\"\n",
+        "",
     );
-}
-
-#[test]
-fn http_auth_missing_env_fails() {
-    let raw = evm_doc("[http.auth]\nbearer_env = \"FACILITATOR_API_TOKEN\"\n");
-    let cfg = parse_config_toml(&raw).expect("auth table parses");
-    let err = cfg
-        .resolve_secrets(&|key| (key == "FACILITATOR_EVM_KEY").then(|| "not-logged".to_owned()))
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("FACILITATOR_API_TOKEN"),
-        "got {err}"
+        refuse_parse(&missing, "missing its required family table");
+        let wrong = BASELINE.replace(
+        "[network.evm]\nconfirmations = 1\nlegacy = false\nmax_fee_per_gas = \"100000000000\"\nmax_priority_fee_per_gas = \"2000000000\"\ngas_cap = 2000000\nmin_native_balance = \"10000000000000000\"",
+        "[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000",
     );
-}
+        refuse_parse(&wrong, "family table does not match");
+        let both = format!(
+            "{BASELINE}\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
+        );
+        refuse_parse(&both, "both evm and svm family tables");
+    }
 
-#[test]
-fn http_auth_empty_bearer_env_fails() {
-    let raw = evm_doc("[http.auth]\nbearer_env = \"\"\n");
-    let err = parse_config_toml(&raw).unwrap_err();
-    assert!(err.to_string().contains("bearer_env"), "got {err}");
-}
+    #[test]
+    fn c18_evm_fee_and_gas_bounds() {
+        let priority_boundary = BASELINE.replace(
+            "max_priority_fee_per_gas = \"2000000000\"",
+            "max_priority_fee_per_gas = \"100000000000\"",
+        );
+        accept(&priority_boundary);
+        let gas_boundary = BASELINE.replace("gas_cap = 2000000", "gas_cap = 21000");
+        accept(&gas_boundary);
+        let zero = BASELINE.replace(
+            "max_fee_per_gas = \"100000000000\"",
+            "max_fee_per_gas = \"0\"",
+        );
+        assert!(matches!(
+            refuse(&zero),
+            ConfigError::EvmZeroMaxFee { index: 0 }
+        ));
+        let priority = BASELINE.replace(
+            "max_priority_fee_per_gas = \"2000000000\"",
+            "max_priority_fee_per_gas = \"100000000001\"",
+        );
+        assert!(matches!(
+            refuse(&priority),
+            ConfigError::EvmPriorityFee { index: 0 }
+        ));
+        let gas = BASELINE.replace("gas_cap = 2000000", "gas_cap = 20999");
+        assert!(matches!(refuse(&gas), ConfigError::EvmGasCap { index: 0 }));
+    }
 
-#[test]
-fn http_auth_resolves_token() {
-    let raw = evm_doc("[http.auth]\nbearer_env = \"FACILITATOR_API_TOKEN\"\n");
-    let cfg = parse_config_toml(&raw).expect("parses");
-    let token = cfg
-        .resolve_http_auth(&|key| {
-            (key == "FACILITATOR_API_TOKEN").then(|| " shared-token \n".to_owned())
-        })
-        .expect("resolves")
-        .expect("present");
-    assert_eq!(token, "shared-token", "trimmed");
-}
+    #[test]
+    fn c19_cors_origins_are_well_formed() {
+        accept(BASELINE);
+        let valid = format!("{BASELINE}\n[cors]\norigins=[\"https://app.example\"]\n");
+        accept(&valid);
+        for origin in [
+            "ftp://app.example",
+            "https://app.example/path",
+            "https://app.example?x=1",
+            "https://user@app.example",
+        ] {
+            let text = format!("{BASELINE}\n[cors]\norigins=[\"{origin}\"]\n");
+            assert!(matches!(
+                refuse(&text),
+                ConfigError::CorsOrigin { index: 0 }
+            ));
+        }
+    }
 
-#[test]
-fn packaged_example_matches_repo_example() {
-    let repo = repo_file("config.example.toml");
-    let packaged = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.example.toml"),
-    )
-    .expect("crate example");
-    assert_eq!(
-        packaged, repo,
-        "crates/facilitator/config.example.toml must match repo root"
-    );
-}
+    #[test]
+    fn c20_ip_prefix_bounds() {
+        let boundary = BASELINE.replace("ip_prefix_v6 = 64", "ip_prefix_v6 = 128");
+        accept(&boundary);
+        let v4 = BASELINE.replace("ip_prefix_v4 = 32", "ip_prefix_v4 = 33");
+        assert!(matches!(refuse(&v4), ConfigError::Ipv4Prefix));
+        let v6 = BASELINE.replace("ip_prefix_v6 = 64", "ip_prefix_v6 = 129");
+        assert!(matches!(refuse(&v6), ConfigError::Ipv6Prefix));
+    }
 
-#[test]
-fn example_toml_enables_http_auth() {
-    let raw = repo_file("config.example.toml");
-    assert!(
-        raw.contains("\n[http.auth]\n"),
-        "example must ship an uncommented [http.auth] table"
-    );
-}
+    #[test]
+    fn c21_environment_overlays_must_parse_and_apply() {
+        let mut values = HashMap::new();
+        values.insert("FACILITATOR_LISTEN".to_owned(), "127.0.0.1:9999".to_owned());
+        values.insert(
+            "FACILITATOR_METRICS_LISTEN".to_owned(),
+            "127.0.0.1:9998".to_owned(),
+        );
+        let env = FakeEnv(values);
+        let mode = Mode { dev: false };
+        let parsed = load_str(BASELINE, Path::new("facilitator.toml"), &env, mode).unwrap();
+        assert_eq!(parsed.server.listen.port(), 9999);
+        assert_eq!(parsed.server.metrics_listen.port(), 9998);
 
-#[test]
-fn non_loopback_listen_without_auth_fails() {
-    let raw = evm_doc("").replace(r#"listen = "127.0.0.1:8080""#, r#"listen = "0.0.0.0:8080""#);
-    let err = parse_config_toml(&raw).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("non-loopback"), "got {msg}");
-    assert!(msg.contains("[http.auth]"), "got {msg}");
-}
+        let mut bad_values = HashMap::new();
+        bad_values.insert("FACILITATOR_LISTEN".to_owned(), "not-an-address".to_owned());
+        let bad_env = FakeEnv(bad_values);
+        let bad_mode = Mode { dev: false };
+        let error =
+            load_str(BASELINE, Path::new("facilitator.toml"), &bad_env, bad_mode).unwrap_err();
+        assert!(matches!(
+            error,
+            ConfigError::EnvOverlay {
+                variable: "FACILITATOR_LISTEN"
+            }
+        ));
+    }
 
-#[test]
-fn ipv6_unspecified_listen_without_auth_fails() {
-    let raw = evm_doc("").replace(r#"listen = "127.0.0.1:8080""#, r#"listen = "[::]:8080""#);
-    let err = parse_config_toml(&raw).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("non-loopback"), "got {msg}");
-    assert!(msg.contains("[http.auth]"), "got {msg}");
-}
+    #[test]
+    fn svm_limits_default_to_disabled() {
+        let text = BASELINE.replace("\n[limits.svm.ata_sponsorship]\nenabled = false\n", "");
+        let parsed = parse(&text).unwrap();
+        assert!(!parsed.limits.svm.ata_sponsorship.enabled);
+    }
 
-#[test]
-fn ipv6_loopback_listen_without_auth_ok() {
-    let raw = evm_doc("").replace(r#"listen = "127.0.0.1:8080""#, r#"listen = "[::1]:8080""#);
-    parse_config_toml(&raw).expect("::1 may omit [http.auth]");
-}
-
-#[test]
-fn non_loopback_listen_with_auth_ok() {
-    let raw = evm_doc("[http.auth]\nbearer_env = \"FACILITATOR_API_TOKEN\"\n")
-        .replace(r#"listen = "127.0.0.1:8080""#, r#"listen = "0.0.0.0:8080""#);
-    parse_config_toml(&raw).expect("auth covers 0.0.0.0");
+    #[test]
+    fn type_level_rules_refuse_bad_values() {
+        accept(BASELINE);
+        let cases = [
+            BASELINE.replace(
+                "request_timeout = \"30s\"",
+                "request_timeout = \"30s\"\nunknown = 1",
+            ),
+            BASELINE.replace("max_in_flight = 256", "max_in_flight = 0"),
+            BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"1h30m\""),
+            BASELINE.replace("id = \"eip155:31337\"", "id = \"EIP155:31337\""),
+            BASELINE.replace(
+                "sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+                "sha256 = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"",
+            ),
+            BASELINE.replace("id = \"seller-a\"", "id = \"seller$\""),
+            BASELINE.replace(
+                "max_fee_per_gas = \"100000000000\"",
+                "max_fee_per_gas = \"abc\"",
+            ),
+            BASELINE.replace("backend = \"sqlite\"", "backend = \"postgres\""),
+            BASELINE.replace("kind = \"env\"", "kind = \"vault\""),
+            BASELINE.replace(
+                "rpc = [{ url_env = \"EVM_RPC\" }]",
+                "rpc = [{ url_env = \"EVM_RPC\", url_file = \"rpc\" }]",
+            ),
+            BASELINE.replace("rpc = [{ url_env = \"EVM_RPC\" }]", "rpc = [{}]"),
+        ];
+        for text in cases {
+            assert!(matches!(refuse(&text), ConfigError::Parse { .. }));
+        }
+    }
 }

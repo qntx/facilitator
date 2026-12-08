@@ -1,373 +1,302 @@
-//! Process HTTP metrics (`r402_facilitator_*`).
-//!
-//! Names come from [`r402_protocol::metrics`]. This process installs the
-//! Prometheus recorder when `http.metrics_listen` is set. `/metrics` is bound
-//! only on that listen, never on the protocol port.
-//!
-//! # `result` taxonomy
-//!
-//! Verify: `valid` / `invalid` / `error`. Settle: `success` / `failure` /
-//! `error`.
-//!
-//! - `error` — HTTP 400, 502, 504/cancel.
-//! - `invalid` / `failure` — envelope classifier, `Ok(Invalid|Failure)`, and
-//!   `Err` converted to protocol JSON (including Onchain).
+//! Prometheus metrics, closed label mappings and the engine observer.
 
-use std::time::{Duration, Instant};
+use std::collections::BTreeSet;
+use std::time::Duration;
 
-use axum::Router;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum::routing::get;
-use r402_protocol::error::FacilitatorError;
-use r402_protocol::payment::{SettleResponse, VerifyResponse};
-use tower_http::timeout::TimeoutLayer;
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use r402::core::error::FaultKind;
+use r402::facilitator::{Operation, Outcome};
 
-use crate::error::Error;
+/// Total HTTP requests.
+pub const REQUESTS_TOTAL: &str = "facilitator_requests_total";
+/// HTTP request duration.
+pub const REQUEST_DURATION_SECONDS: &str = "facilitator_request_duration_seconds";
+/// Requests refused by product middleware.
+pub const REFUSALS_TOTAL: &str = "facilitator_refusals_total";
+/// Engine operation outcomes.
+pub const OUTCOMES_TOTAL: &str = "facilitator_outcomes_total";
+/// Engine operation faults.
+pub const FAULTS_TOTAL: &str = "facilitator_faults_total";
+/// Engine operation duration.
+pub const OPERATION_DURATION_SECONDS: &str = "facilitator_operation_duration_seconds";
+/// Engine operations currently running.
+pub const OPERATIONS_IN_FLIGHT: &str = "facilitator_operations_in_flight";
+/// Ledger probe and sweep errors.
+pub const LEDGER_ERRORS_TOTAL: &str = "facilitator_ledger_errors_total";
+/// Chain probe failures.
+pub const PROBE_FAILURES_TOTAL: &str = "facilitator_probe_failures_total";
+/// Native balance of a facilitator signer.
+pub const SIGNER_NATIVE_BALANCE: &str = "facilitator_signer_native_balance";
+/// Readiness by component.
+pub const READY: &str = "facilitator_ready";
 
-/// Prometheus scrape timeout.
-const METRICS_TIMEOUT: Duration = Duration::from_secs(5);
+const BUCKETS: [f64; 13] = [
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
+];
 
-/// Handle used to render Prometheus text. `None` skips global recorder install.
-#[derive(Clone)]
-pub struct MetricsHandle {
-    #[cfg(feature = "metrics")]
-    inner: Option<metrics_exporter_prometheus::PrometheusHandle>,
-    #[cfg(not(feature = "metrics"))]
-    _private: (),
+/// Why metrics installation failed.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum MetricsError {
+    /// The Prometheus recorder could not be built or installed.
+    #[error("metrics recorder could not be installed")]
+    Build,
 }
 
-impl std::fmt::Debug for MetricsHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MetricsHandle").finish_non_exhaustive()
-    }
+/// Describes every product metric series.
+pub fn describe() {
+    metrics::describe_counter!(
+        REQUESTS_TOTAL,
+        "HTTP requests by operation, network, scheme and status"
+    );
+    metrics::describe_histogram!(REQUEST_DURATION_SECONDS, "HTTP request duration in seconds");
+    metrics::describe_counter!(REFUSALS_TOTAL, "Requests refused by product middleware");
+    metrics::describe_counter!(OUTCOMES_TOTAL, "Facilitator operation outcomes");
+    metrics::describe_counter!(FAULTS_TOTAL, "Facilitator operation faults");
+    metrics::describe_histogram!(
+        OPERATION_DURATION_SECONDS,
+        "Facilitator operation duration in seconds"
+    );
+    metrics::describe_gauge!(
+        OPERATIONS_IN_FLIGHT,
+        "Facilitator operations currently running"
+    );
+    metrics::describe_counter!(LEDGER_ERRORS_TOTAL, "Ledger probe and sweep errors");
+    metrics::describe_counter!(PROBE_FAILURES_TOTAL, "Readiness probe failures");
+    metrics::describe_gauge!(SIGNER_NATIVE_BALANCE, "Signer native balance");
+    metrics::describe_gauge!(READY, "Readiness by component");
 }
 
-impl MetricsHandle {
-    /// No recorder. `GET /metrics` returns an empty body.
-    #[must_use]
-    pub const fn disabled() -> Self {
-        Self {
-            #[cfg(feature = "metrics")]
-            inner: None,
-            #[cfg(not(feature = "metrics"))]
-            _private: (),
-        }
-    }
-
-    fn render(&self) -> String {
-        #[cfg(feature = "metrics")]
-        {
-            self.inner.as_ref().map_or_else(
-                String::new,
-                metrics_exporter_prometheus::PrometheusHandle::render,
-            )
-        }
-        #[cfg(not(feature = "metrics"))]
-        {
-            let () = self._private;
-            String::new()
-        }
-    }
-}
-
-/// Install the global Prometheus recorder.
+/// Installs the global Prometheus recorder.
 ///
 /// # Errors
-///
-/// Recorder already installed, or the `metrics` feature is off.
-pub(crate) fn install() -> Result<MetricsHandle, Error> {
-    #[cfg(feature = "metrics")]
-    {
-        let inner = metrics_exporter_prometheus::PrometheusBuilder::new()
-            .install_recorder()
-            .map_err(|err| Error::server_with("failed to install prometheus recorder", err))?;
-        describe_metrics();
-        Ok(MetricsHandle { inner: Some(inner) })
-    }
-    #[cfg(not(feature = "metrics"))]
-    Err(Error::server(
-        "http.metrics_listen is set but the metrics feature is disabled",
-    ))
+/// Returns [`MetricsError`] when the recorder cannot be built or another global recorder exists.
+pub fn install() -> Result<PrometheusHandle, MetricsError> {
+    describe();
+    PrometheusBuilder::new()
+        .set_buckets_for_metric(Matcher::Full(REQUEST_DURATION_SECONDS.to_owned()), &BUCKETS)
+        .and_then(|builder| {
+            builder.set_buckets_for_metric(
+                Matcher::Full(OPERATION_DURATION_SECONDS.to_owned()),
+                &BUCKETS,
+            )
+        })
+        .map_err(|_| MetricsError::Build)?
+        .install_recorder()
+        .map_err(|_| MetricsError::Build)
 }
 
-/// Metrics listen router. Not merged into the protocol port.
-pub fn metrics_router(handle: MetricsHandle) -> Router {
-    Router::new()
-        .route("/metrics", get(scrape))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::GATEWAY_TIMEOUT,
-            METRICS_TIMEOUT,
-        ))
-        .with_state(handle)
-}
-
-async fn scrape(State(handle): State<MetricsHandle>) -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        handle.render(),
+/// Serves `GET /metrics` in Prometheus text format.
+pub fn router(handle: PrometheusHandle) -> axum::Router {
+    axum::Router::new().route(
+        "/metrics",
+        axum::routing::get(move || {
+            let handle = handle.clone();
+            async move { handle.render() }
+        }),
     )
 }
 
-#[cfg(feature = "metrics")]
-fn describe_metrics() {
-    metrics::describe_counter!(
-        r402_protocol::metrics::FACILITATOR_VERIFY_TOTAL,
-        "Facilitator verify outcomes"
-    );
-    metrics::describe_counter!(
-        r402_protocol::metrics::FACILITATOR_SETTLE_TOTAL,
-        "Facilitator settle outcomes"
-    );
-    metrics::describe_histogram!(
-        r402_protocol::metrics::FACILITATOR_VERIFY_DURATION_SECONDS,
-        "Facilitator verify duration"
-    );
-    metrics::describe_histogram!(
-        r402_protocol::metrics::FACILITATOR_SETTLE_DURATION_SECONDS,
-        "Facilitator settle duration"
-    );
+/// Maps an operation to its closed label.
+#[must_use]
+pub const fn operation_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Verify => "verify",
+        Operation::Settle => "settle",
+        Operation::Supported => "supported",
+    }
 }
 
-/// Closed `result` set for `/verify`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VerifyResult {
-    /// `VerifyResponse::Valid`.
-    Valid,
-    /// Envelope reject, `Ok(Invalid)`, or protocol `Err`.
-    Invalid,
-    /// 400, 502, timeout/cancel.
-    Error,
+/// Maps an outcome to its closed label.
+#[must_use]
+pub const fn outcome_label(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Accepted => "accepted",
+        Outcome::Rejected => "rejected",
+        Outcome::Pending => "pending",
+        Outcome::Malformed => "malformed",
+        Outcome::Unavailable => "unavailable",
+        Outcome::Fault(_) => "fault",
+    }
 }
 
-impl VerifyResult {
-    pub(crate) const fn as_str(self) -> &'static str {
+/// Maps a fault kind to its closed label.
+#[must_use]
+pub const fn fault_kind_label(kind: FaultKind) -> &'static str {
+    match kind {
+        FaultKind::Network => "network",
+        FaultKind::Ledger => "ledger",
+        FaultKind::LedgerFull => "ledger_full",
+        FaultKind::Timeout => "timeout",
+        FaultKind::Task => "task",
+        FaultKind::Randomness => "randomness",
+    }
+}
+
+/// Maps an HTTP status to its closed label.
+#[must_use]
+pub const fn status_label(status: u16) -> &'static str {
+    match status {
+        200 => "200",
+        400 => "400",
+        401 => "401",
+        403 => "403",
+        404 => "404",
+        413 => "413",
+        429 => "429",
+        500 => "500",
+        503 => "503",
+        504 => "504",
+        _ => "other",
+    }
+}
+
+/// A product refusal reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalReason {
+    /// Authentication failed.
+    Unauthorized,
+    /// The key may not use the network.
+    ForbiddenNetwork,
+    /// The body is too large.
+    PayloadTooLarge,
+    /// The key rate limit is exhausted.
+    RateLimitedKey,
+    /// The client-prefix rate limit is exhausted.
+    RateLimitedIp,
+    /// The bounded client map is full.
+    ClientsFull,
+}
+
+impl RefusalReason {
+    /// The closed label value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Valid => "valid",
-            Self::Invalid => "invalid",
-            Self::Error => "error",
-        }
-    }
-
-    pub(crate) const fn from_response(response: &VerifyResponse) -> Self {
-        if response.is_valid() {
-            Self::Valid
-        } else {
-            Self::Invalid
+            Self::Unauthorized => "unauthorized",
+            Self::ForbiddenNetwork => "forbidden_network",
+            Self::PayloadTooLarge => "payload_too_large",
+            Self::RateLimitedKey => "rate_limited_key",
+            Self::RateLimitedIp => "rate_limited_ip",
+            Self::ClientsFull => "clients_full",
         }
     }
 }
 
-/// Closed `result` set for `/settle`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SettleResult {
-    /// `SettleResponse::Success`.
-    Success,
-    /// Envelope reject, `Ok(Failure)`, or protocol `Err`.
-    Failure,
-    /// 400, 502, timeout/cancel.
-    Error,
+/// A probe label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeKind {
+    /// Chain identity.
+    ChainIdentity,
+    /// Signer native balance.
+    Balance,
 }
 
-impl SettleResult {
-    pub(crate) const fn as_str(self) -> &'static str {
+impl ProbeKind {
+    /// The closed label value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Success => "success",
-            Self::Failure => "failure",
-            Self::Error => "error",
-        }
-    }
-
-    pub(crate) const fn from_response(response: &SettleResponse) -> Self {
-        if response.is_success() {
-            Self::Success
-        } else {
-            Self::Failure
+            Self::ChainIdentity => "chain_identity",
+            Self::Balance => "balance",
         }
     }
 }
 
-/// `FacilitatorError` → verify `result`. Transport is `error`; protocol JSON is `invalid`.
-pub(crate) fn verify_from_error(error: &FacilitatorError) -> VerifyResult {
-    if VerifyResponse::from_facilitator_error(error).is_some() {
-        VerifyResult::Invalid
+/// A ledger error source label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedgerErrorSource {
+    /// The readiness sentinel probe.
+    Probe,
+    /// The periodic sweep.
+    Sweep,
+}
+
+impl LedgerErrorSource {
+    /// The closed label value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Probe => "probe",
+            Self::Sweep => "sweep",
+        }
+    }
+}
+
+/// Maps an arbitrary network string to a configured network or `other`.
+#[must_use]
+pub fn network_label<'a>(configured: &'a BTreeSet<String>, candidate: &str) -> &'a str {
+    configured.get(candidate).map_or("other", String::as_str)
+}
+
+/// Maps an arbitrary scheme string to `exact` or `other`.
+#[must_use]
+pub fn scheme_label(candidate: &str) -> &'static str {
+    if candidate == "exact" {
+        "exact"
     } else {
-        VerifyResult::Error
+        "other"
     }
 }
 
-/// `FacilitatorError` → settle `result`. Transport is `error`; protocol JSON is `failure`.
-pub(crate) fn settle_from_error(error: &FacilitatorError) -> SettleResult {
-    if SettleResponse::from_facilitator_error(error, "", "").is_some() {
-        SettleResult::Failure
-    } else {
-        SettleResult::Error
-    }
+/// Records a ledger error.
+pub fn record_ledger_error(source: LedgerErrorSource) {
+    metrics::counter!(LEDGER_ERRORS_TOTAL, "source" => source.as_str()).increment(1);
 }
 
-/// Records `/verify` on drop. Unset result (timeout cancel) is `error`.
-#[derive(Debug)]
-#[must_use = "records on drop; timeout cancel is result=error"]
-pub(crate) struct VerifyMetric {
-    started: Instant,
-    result: Option<VerifyResult>,
-}
-
-impl VerifyMetric {
-    pub(crate) fn start() -> Self {
-        Self {
-            started: Instant::now(),
-            result: None,
-        }
-    }
-
-    pub(crate) const fn finish(&mut self, result: VerifyResult) {
-        self.result = Some(result);
-    }
-}
-
-impl Drop for VerifyMetric {
-    fn drop(&mut self) {
-        record_verify(
-            self.result.unwrap_or(VerifyResult::Error),
-            self.started.elapsed(),
-        );
-    }
-}
-
-/// Records `/settle` on drop. Unset result (timeout cancel) is `error`.
-#[derive(Debug)]
-#[must_use = "records on drop; timeout cancel is result=error"]
-pub(crate) struct SettleMetric {
-    started: Instant,
-    result: Option<SettleResult>,
-}
-
-impl SettleMetric {
-    pub(crate) fn start() -> Self {
-        Self {
-            started: Instant::now(),
-            result: None,
-        }
-    }
-
-    pub(crate) const fn finish(&mut self, result: SettleResult) {
-        self.result = Some(result);
-    }
-}
-
-impl Drop for SettleMetric {
-    fn drop(&mut self) {
-        record_settle(
-            self.result.unwrap_or(SettleResult::Error),
-            self.started.elapsed(),
-        );
-    }
-}
-
-#[cfg_attr(
-    not(feature = "metrics"),
-    allow(
-        clippy::missing_const_for_fn,
-        reason = "metrics-enabled body calls the metrics facade"
+/// Records a probe failure.
+pub fn record_probe_failure(network: &str, probe: ProbeKind) {
+    metrics::counter!(
+        PROBE_FAILURES_TOTAL,
+        "network" => network.to_owned(),
+        "probe" => probe.as_str()
     )
-)]
-pub(crate) fn record_verify(result: VerifyResult, duration: Duration) {
-    let result = result.as_str();
-    #[cfg(feature = "metrics")]
-    {
+    .increment(1);
+}
+
+/// Sets one component readiness gauge.
+pub fn set_ready(component: &str, ready: bool) {
+    metrics::gauge!(READY, "component" => component.to_owned()).set(if ready { 1.0 } else { 0.0 });
+}
+
+/// Sets one signer native-balance gauge.
+pub fn set_signer_balance(network: &str, signer: &str, balance: u128) {
+    let value = balance.to_string().parse().unwrap_or(f64::MAX);
+    metrics::gauge!(
+        SIGNER_NATIVE_BALANCE,
+        "network" => network.to_owned(),
+        "signer" => signer.to_owned()
+    )
+    .set(value);
+}
+
+/// The engine observer that records operation metrics.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MetricsObserver;
+
+impl r402::facilitator::Observer for MetricsObserver {
+    fn started(&self, operation: Operation) {
+        metrics::gauge!(OPERATIONS_IN_FLIGHT, "operation" => operation_label(operation))
+            .increment(1.0);
+    }
+
+    fn finished(&self, operation: Operation, outcome: Outcome, duration: Duration) {
+        let operation = operation_label(operation);
+        metrics::gauge!(OPERATIONS_IN_FLIGHT, "operation" => operation).decrement(1.0);
         metrics::counter!(
-            r402_protocol::metrics::FACILITATOR_VERIFY_TOTAL,
-            "result" => result
+            OUTCOMES_TOTAL,
+            "operation" => operation,
+            "outcome" => outcome_label(outcome)
         )
         .increment(1);
-        metrics::histogram!(
-            r402_protocol::metrics::FACILITATOR_VERIFY_DURATION_SECONDS,
-            "result" => result
-        )
-        .record(duration.as_secs_f64());
-    }
-    #[cfg(not(feature = "metrics"))]
-    let _ = (result, duration);
-}
-
-#[cfg_attr(
-    not(feature = "metrics"),
-    allow(
-        clippy::missing_const_for_fn,
-        reason = "metrics-enabled body calls the metrics facade"
-    )
-)]
-pub(crate) fn record_settle(result: SettleResult, duration: Duration) {
-    let result = result.as_str();
-    #[cfg(feature = "metrics")]
-    {
-        metrics::counter!(
-            r402_protocol::metrics::FACILITATOR_SETTLE_TOTAL,
-            "result" => result
-        )
-        .increment(1);
-        metrics::histogram!(
-            r402_protocol::metrics::FACILITATOR_SETTLE_DURATION_SECONDS,
-            "result" => result
-        )
-        .record(duration.as_secs_f64());
-    }
-    #[cfg(not(feature = "metrics"))]
-    let _ = (result, duration);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn result_labels_are_closed() {
-        assert_eq!(VerifyResult::Valid.as_str(), "valid", "valid");
-        assert_eq!(VerifyResult::Invalid.as_str(), "invalid", "invalid");
-        assert_eq!(VerifyResult::Error.as_str(), "error", "error");
-        assert_eq!(SettleResult::Success.as_str(), "success", "success");
-        assert_eq!(SettleResult::Failure.as_str(), "failure", "failure");
-        assert_eq!(SettleResult::Error.as_str(), "error", "error");
-    }
-
-    #[test]
-    fn transport_is_infra_error() {
-        let err = FacilitatorError::transport(r402_protocol::error::FacilitatorTransportKind::Io);
-        assert_eq!(
-            verify_from_error(&err),
-            VerifyResult::Error,
-            "verify transport"
-        );
-        assert_eq!(
-            settle_from_error(&err),
-            SettleResult::Error,
-            "settle transport"
-        );
-    }
-
-    #[test]
-    fn onchain_is_protocol_not_infra() {
-        let err = FacilitatorError::Onchain("rpc down".into());
-        assert_eq!(
-            verify_from_error(&err),
-            VerifyResult::Invalid,
-            "verify onchain"
-        );
-        assert_eq!(
-            settle_from_error(&err),
-            SettleResult::Failure,
-            "settle onchain"
-        );
-    }
-
-    #[test]
-    fn record_without_recorder_does_not_panic() {
-        record_verify(VerifyResult::Valid, Duration::from_millis(1));
-        record_settle(SettleResult::Success, Duration::from_millis(1));
+        metrics::histogram!(OPERATION_DURATION_SECONDS, "operation" => operation)
+            .record(duration.as_secs_f64());
+        if let Outcome::Fault(kind) = outcome {
+            metrics::counter!(
+                FAULTS_TOTAL,
+                "operation" => operation,
+                "kind" => fault_kind_label(kind)
+            )
+            .increment(1);
+        }
     }
 }

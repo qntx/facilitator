@@ -1,0 +1,146 @@
+module cli — Command-line parsing and execution.
+struct cli::Cli — The facilitator command-line interface.
+enum cli::CliError — Why command execution failed.
+enum cli::Command — Facilitator commands.
+function cli::run — Executes the parsed command.
+module config — Typed configuration document, literal-secret scan and cross-field validation.
+struct config::AtaSponsorship — Associated-token-account sponsorship policy.
+struct config::Auth — Authentication settings.
+struct config::AuthKey — One bearer credential digest and its scope.
+struct config::Config — The full configuration document.
+enum config::ConfigError — Why configuration loading or validation failed.
+struct config::Cors — CORS settings.
+struct config::EvmConfig — EVM network configuration.
+enum config::Family — Family-specific network configuration.
+struct config::KeyId — A validated authentication key identifier.
+method config::KeyId::as_str — The identifier text.
+enum config::Ledger — Settlement ledger configuration, internally tagged by `backend`.
+struct config::Limits — Rate-limit settings.
+struct config::Mode — Execution mode inputs to validation.
+struct config::NetworkConfig — One configured network.
+enum config::RpcSource — One RPC endpoint secret source, externally tagged so exactly one key is present.
+struct config::Server — HTTP server settings.
+struct config::Settle — Settlement engine settings.
+struct config::SvmConfig — Solana network configuration.
+struct config::SvmLimits — Solana-specific limits.
+module config::duration — The one-term duration grammar used by the configuration file.
+enum config::duration::DurationError — Why a duration string is invalid.
+function config::duration::deserialize — Serde deserializer for the duration grammar.
+function config::duration::parse — Parses `<u64><unit>` where unit is `ms`, `s`, `m` or `h`.
+module config::literal — Literal-secret scan of the raw TOML document.
+struct config::literal::LiteralSecret — A literal secret found at a dotted TOML path.
+enum config::literal::LiteralSecretKind — The kind of literal secret found.
+function config::literal::scan — Scans a raw TOML value before typed deserialization.
+function config::load — Loads and validates configuration from `path`.
+function config::load_str — Loads and validates configuration from a string, using `path` for diagnostics and base paths.
+module config::validate — Cross-field configuration rules.
+function config::validate::validate — Validates every cross-field rule of the configuration schema.
+module http — Product HTTP routing, authentication, limits, CORS and request telemetry.
+struct http::HttpKey — Authentication and rate-limit settings of one key.
+struct http::HttpSettings — Product HTTP settings independent of configuration loading.
+struct http::ReadyHandle — Live readiness inputs shared by the lifecycle and `/readyz`.
+method http::ReadyHandle::draining — Whether the process is draining.
+method http::ReadyHandle::new — Creates a readiness handle.
+method http::ReadyHandle::set_draining — Marks the process as draining or accepting.
+method http::ReadyHandle::snapshot — The latest readiness snapshot.
+function http::router — Builds the product HTTP router.
+module lifecycle — Serving lifecycle, graceful shutdown and signal handling.
+enum lifecycle::Exit — How the lifecycle ended.
+struct lifecycle::ServePlan — Everything needed to run both HTTP listeners to shutdown.
+enum lifecycle::Signal — A process termination signal.
+function lifecycle::run — Runs two axum listeners and the engine shutdown state machine.
+function lifecycle::signals — Starts SIGTERM/SIGINT forwarding.
+module metrics — Prometheus metrics, closed label mappings and the engine observer.
+constant metrics::FAULTS_TOTAL — Engine operation faults.
+constant metrics::LEDGER_ERRORS_TOTAL — Ledger probe and sweep errors.
+enum metrics::LedgerErrorSource — A ledger error source label.
+method metrics::LedgerErrorSource::as_str — The closed label value.
+enum metrics::MetricsError — Why metrics installation failed.
+struct metrics::MetricsObserver — The engine observer that records operation metrics.
+constant metrics::OPERATIONS_IN_FLIGHT — Engine operations currently running.
+constant metrics::OPERATION_DURATION_SECONDS — Engine operation duration.
+constant metrics::OUTCOMES_TOTAL — Engine operation outcomes.
+constant metrics::PROBE_FAILURES_TOTAL — Chain probe failures.
+enum metrics::ProbeKind — A probe label.
+method metrics::ProbeKind::as_str — The closed label value.
+constant metrics::READY — Readiness by component.
+constant metrics::REFUSALS_TOTAL — Requests refused by product middleware.
+constant metrics::REQUESTS_TOTAL — Total HTTP requests.
+constant metrics::REQUEST_DURATION_SECONDS — HTTP request duration.
+enum metrics::RefusalReason — A product refusal reason.
+method metrics::RefusalReason::as_str — The closed label value.
+constant metrics::SIGNER_NATIVE_BALANCE — Native balance of a facilitator signer.
+function metrics::describe — Describes every product metric series.
+function metrics::fault_kind_label — Maps a fault kind to its closed label.
+function metrics::install — Installs the global Prometheus recorder.
+function metrics::network_label — Maps an arbitrary network string to a configured network or `other`.
+function metrics::operation_label — Maps an operation to its closed label.
+function metrics::outcome_label — Maps an outcome to its closed label.
+function metrics::record_ledger_error — Records a ledger error.
+function metrics::record_probe_failure — Records a probe failure.
+function metrics::router — Serves `GET /metrics` in Prometheus text format.
+function metrics::scheme_label — Maps an arbitrary scheme string to `exact` or `other`.
+function metrics::set_ready — Sets one component readiness gauge.
+function metrics::set_signer_balance — Sets one signer native-balance gauge.
+function metrics::status_label — Maps an HTTP status to its closed label.
+module probe — Chain identity and signer-balance probes.
+enum probe::Check — One chain probe answer.
+method probe::Check::as_str — Stable lowercase text used by the command-line probe report.
+struct probe::EvmProbe — EVM chain identity and signer balance probe.
+method probe::EvmProbe::new — Creates one EVM probe.
+trait probe::NetworkProbe — A probe of one configured network.
+trait method probe::NetworkProbe::network — The configured network.
+trait method probe::NetworkProbe::probe — Runs the chain and signer probes; individual methods are already bounded.
+struct probe::NetworkStatus — Probe result for one network.
+enum probe::ProbeError — Why one probe RPC failed. Transport errors are deliberately not carried as sources.
+struct probe::SignerStatus — One signer balance probe answer.
+struct probe::SvmProbe — Solana genesis-hash and fee-payer balance probe.
+method probe::SvmProbe::new — Creates one Solana probe.
+module ready — Readiness snapshots, ledger sentinel probes and refresh tasks.
+struct ready::NetworkSnapshot — Readiness of one configured network.
+struct ready::Readiness — Computes readiness from the ledger and network probes.
+method ready::Readiness::new — Creates a readiness computer.
+method ready::Readiness::snapshot — Runs the ledger probe and every network probe concurrently.
+method ready::Readiness::start — Starts the five-second refresher with `first` as the initial published snapshot.
+enum ready::ReadyStatus — HTTP-style readiness answer.
+method ready::ReadyStatus::code — Numeric HTTP status code.
+struct ready::Snapshot — One readiness snapshot.
+enum ready::StartupError — Why startup cannot continue.
+function ready::startup_check — Applies the fatal startup rules to one snapshot.
+function ready::status — Computes the readiness status and JSON body without performing I/O.
+module rpc — Loading and validating RPC endpoint secrets.
+struct rpc::EvmRpcEndpoint — One parsed EVM RPC endpoint and its secret URL.
+enum rpc::NetworkRpc — Parsed endpoints of one network.
+method rpc::NetworkRpc::endpoint_count — Number of configured endpoints represented by this value.
+method rpc::NetworkRpc::network — The network identifier.
+enum rpc::RpcLoadError — Why RPC endpoint loading failed.
+function rpc::load — Loads every RPC endpoint secret and parses it with the family-specific r402 type.
+module secret — Secret values and the file or environment sources that provide them.
+trait secret::Env — Access to environment variables, injected for tests.
+trait method secret::Env::var — Reads one environment variable, or `None` when unset or not Unicode.
+struct secret::Secret — A secret string whose memory is zeroized on drop.
+method secret::Secret::as_str — The secret value for immediate parsing or use.
+enum secret::SecretError — Why a secret could not be loaded.
+enum secret::SecretSource — A source of one secret value.
+method secret::SecretSource::load — Loads the secret.
+struct secret::SystemEnv — The process environment.
+module signer — Loading and parsing signer keys once per configured signer id.
+struct signer::EvmSigner — A loaded EVM signer secret and its derived public address.
+enum signer::Family — A chain family supported by the facilitator.
+enum signer::Signer — One loaded signer.
+method signer::Signer::address — The public signer address. This never includes key material.
+method signer::Signer::family — The family this signer belongs to.
+enum signer::SignerError — Why signer loading failed.
+struct signer::Signers — Loaded signers keyed by signer id.
+method signer::Signers::get — Returns one loaded signer.
+method signer::Signers::is_empty — Whether no signers are loaded.
+method signer::Signers::iter — Iterates over signer ids and signers in sorted order.
+method signer::Signers::len — Number of loaded signers.
+function signer::load — Loads every configured signer once and logs its public address.
+module telemetry — Process telemetry initialization.
+function telemetry::install — Installs JSON logging to stderr with a `RUST_LOG` filter defaulting to `info`.
+module wiring — Ledger, mechanism, engine, probe and sweep construction.
+struct wiring::Wired — Everything constructed below the HTTP layer.
+enum wiring::WiringError — Why wiring failed. Variants name networks and indexes, never URLs or keys.
+function wiring::build — Builds the ledger, mechanisms, engine and probes without performing network I/O.
+function wiring::spawn_sweep — Starts the SQLite ledger sweep task: every minute, at most 10 000 rows.
