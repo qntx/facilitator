@@ -24,7 +24,7 @@ use std::time::Duration;
 use r402::core::error::{Fault, FaultKind};
 use r402::core::network::Network;
 use r402::core::time::Clock;
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::{OpenFlags, OptionalExtension, TransactionBehavior};
 
 /// Maximum payer-window rows accepted in one UTC day.
 pub const MAX_PAYERS_PER_DAY: u32 = 100_000;
@@ -90,21 +90,34 @@ impl SponsorStore {
         max_payers_per_day: u32,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, SponsorStoreError> {
-        let mut connection =
-            rusqlite::Connection::open(path).map_err(|_| SponsorStoreError::Open)?;
-        connection
-            .busy_timeout(BUSY_TIMEOUT)
-            .map_err(|_| SponsorStoreError::Open)?;
-        let mode: String = connection
-            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
-            .map_err(|_| SponsorStoreError::Open)?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(SponsorStoreError::Open);
-        }
-        connection
-            .pragma_update(None, "synchronous", "FULL")
-            .map_err(|_| SponsorStoreError::Open)?;
-        initialise(&mut connection)?;
+        let connection = match rusqlite::Connection::open(path) {
+            Ok(mut connection) => {
+                connection
+                    .busy_timeout(BUSY_TIMEOUT)
+                    .map_err(|_| SponsorStoreError::Open)?;
+                let mode: String = connection
+                    .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+                    .map_err(|_| SponsorStoreError::Open)?;
+                if !mode.eq_ignore_ascii_case("wal") {
+                    return Err(SponsorStoreError::Open);
+                }
+                connection
+                    .pragma_update(None, "synchronous", "FULL")
+                    .map_err(|_| SponsorStoreError::Open)?;
+                initialise(&mut connection)?;
+                connection
+            }
+            Err(_) => {
+                let connection =
+                    rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                        .map_err(|_| SponsorStoreError::Open)?;
+                connection
+                    .busy_timeout(BUSY_TIMEOUT)
+                    .map_err(|_| SponsorStoreError::Open)?;
+                validate_readonly(&connection)?;
+                connection
+            }
+        };
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             limit: max_per_payer_per_day.get(),
@@ -151,6 +164,30 @@ fn initialise(connection: &mut rusqlite::Connection) -> Result<(), SponsorStoreE
         }
     }
     transaction.commit().map_err(|_| SponsorStoreError::Schema)
+}
+
+fn validate_readonly(connection: &rusqlite::Connection) -> Result<(), SponsorStoreError> {
+    let tables = connection
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
+        .and_then(|mut statement| {
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|_| SponsorStoreError::Schema)?;
+    let version = connection
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|_| SponsorStoreError::Schema)?;
+    if tables.is_empty() || version != Some(SCHEMA_VERSION) || !schema_matches(&tables) {
+        return Err(SponsorStoreError::Schema);
+    }
+    Ok(())
 }
 
 fn schema_matches(tables: &[(String, Option<String>)]) -> bool {

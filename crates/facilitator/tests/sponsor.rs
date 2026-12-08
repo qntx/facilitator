@@ -45,11 +45,10 @@ mod tests {
     async fn limit_payers_and_networks_are_enforced_independently() {
         let (_dir, path, clock, network, payer) = fixture(3, 86_400);
         let store = open(&path, 3, clock);
-        for _ in 0..3 {
-            assert!(store.charge(&network, &payer, 1).await.unwrap());
-        }
-        assert!(!store.charge(&network, &payer, 1).await.unwrap());
+        assert!(store.charge(&network, &payer, 2).await.unwrap());
         assert!(!store.charge(&network, &payer, 2).await.unwrap());
+        assert!(store.charge(&network, &payer, 1).await.unwrap());
+        assert!(!store.charge(&network, &payer, 1).await.unwrap());
         let other_payer = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"
             .parse()
             .unwrap();
@@ -57,6 +56,7 @@ mod tests {
         let other_network: Network = "solana:11111111111111111111111111111111".parse().unwrap();
         assert!(store.charge(&other_network, &payer, 1).await.unwrap());
         assert!(!store.charge(&network, &payer, 4).await.unwrap());
+        assert!(!store.charge(&network, &other_payer, 4).await.unwrap());
     }
 
     #[tokio::test]
@@ -112,5 +112,169 @@ mod tests {
             .unwrap();
         drop(connection);
         assert!(SponsorStore::open(&versioned, NonZeroU32::MIN, clock).is_err());
+
+        let readonly = directory.path().join("readonly.db");
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
+        let store = SponsorStore::open(&readonly, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
+        drop(store);
+        set_readonly(&readonly);
+        let store = SponsorStore::open(&readonly, NonZeroU32::MIN, clock).unwrap();
+        let network: Network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
+        let payer: Address = "11111111111111111111111111111111".parse().unwrap();
+        assert!(store.charge(&network, &payer, 1).await.is_err());
+    }
+
+    fn set_readonly(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o400);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
+    fn child_executable() -> std::process::Command {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("sponsorship_worker")
+            .arg("--nocapture")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    }
+
+    #[tokio::test]
+    async fn sponsorship_worker() {
+        let Ok(spec) = std::env::var("FACILITATOR_SPONSOR_WORKER") else {
+            return;
+        };
+        let parts = spec.split('|').collect::<Vec<_>>();
+        let (mode, path, limit, attempts) = (
+            parts[0],
+            std::path::PathBuf::from(parts[1]),
+            parts[2].parse::<u32>().unwrap(),
+            parts[3].parse::<usize>().unwrap(),
+        );
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
+        let store = SponsorStore::open(&path, NonZeroU32::new(limit).unwrap(), clock).unwrap();
+        let network: Network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
+        let payer: Address = "11111111111111111111111111111111".parse().unwrap();
+        if mode == "loop" {
+            let mut granted = 0usize;
+            loop {
+                if store.charge(&network, &payer, 1).await.unwrap() {
+                    granted += 1;
+                    println!("granted {granted}");
+                    use std::io::Write as _;
+                    std::io::stdout().flush().unwrap();
+                }
+            }
+        }
+        for _ in 0..attempts {
+            if store.charge(&network, &payer, 1).await.unwrap() {
+                println!("granted");
+                use std::io::Write as _;
+                std::io::stdout().flush().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn two_processes_share_one_durable_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sponsor.db");
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
+        drop(SponsorStore::open(&path, NonZeroU32::new(30).unwrap(), clock).unwrap());
+        let mut children = Vec::new();
+        for _ in 0..2 {
+            let mut command = child_executable();
+            command.env(
+                "FACILITATOR_SPONSOR_WORKER",
+                format!("bounded|{}|30|50", path.display()),
+            );
+            children.push(command.spawn().unwrap());
+        }
+        let mut output = String::new();
+        for child in children {
+            let waited = child.wait_with_output().unwrap();
+            assert!(
+                waited.status.success(),
+                "{}",
+                String::from_utf8_lossy(&waited.stderr)
+            );
+            output.push_str(&String::from_utf8(waited.stdout).unwrap());
+        }
+        let granted = output
+            .lines()
+            .filter(|line| line.starts_with("granted"))
+            .count();
+        assert_eq!(granted, 30, "{output}");
+    }
+
+    #[tokio::test]
+    async fn sigkill_never_underreports_a_printed_grant() {
+        use std::io::{BufRead as _, BufReader, Read as _};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sponsor.db");
+        let mut command = child_executable();
+        command.env(
+            "FACILITATOR_SPONSOR_WORKER",
+            format!("loop|{}|1000000|0", path.display()),
+        );
+        let mut child = command.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut printed = 0usize;
+        let mut line = String::new();
+        while printed < 20 {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            if line.starts_with("granted") {
+                printed += 1;
+            }
+        }
+        assert!(printed >= 20);
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        printed += rest
+            .lines()
+            .filter(|line| line.starts_with("granted"))
+            .count();
+
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let integrity: String = connection
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let stored: i64 = connection
+            .query_row(
+                "SELECT COALESCE(SUM(accounts), 0) FROM charges",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let printed = i64::try_from(printed).unwrap();
+        assert!(
+            stored == printed || stored == printed + 1,
+            "stored={stored} printed={printed}"
+        );
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
+        let store = SponsorStore::open(&path, NonZeroU32::new(1_000_000).unwrap(), clock).unwrap();
+        let network: Network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
+        let payer: Address = "11111111111111111111111111111111".parse().unwrap();
+        assert!(store.charge(&network, &payer, 1).await.unwrap());
+        let continued: i64 = connection
+            .query_row(
+                "SELECT COALESCE(SUM(accounts), 0) FROM charges",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(continued, stored + 1);
     }
 }
