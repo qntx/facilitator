@@ -253,7 +253,13 @@ pub fn router(
                     )
                 }
             }),
-        );
+        )
+        .fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({"error":"not_found"})),
+            )
+        });
     if !inner.settings.cors_origins.is_empty() {
         let origins = inner
             .settings
