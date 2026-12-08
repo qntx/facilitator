@@ -215,10 +215,20 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(
-            String::from_utf8(body)
-                .unwrap()
-                .contains("forbidden_network")
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body.get("isValid").and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            body.get("invalidReason")
+                .and_then(serde_json::Value::as_str),
+            Some("unexpected_verify_error")
+        );
+        assert_eq!(
+            body.get("invalidMessage")
+                .and_then(serde_json::Value::as_str),
+            Some("forbidden_network")
         );
 
         let (status, _, _) = response(
@@ -233,6 +243,32 @@ mod tests {
         let (status, _, _) =
             response(app(wildcard), request("/verify", payment(), Some("token"))).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn out_of_scope_denial_does_not_spend_the_key_allowance() {
+        let mut limited = settings();
+        limited.keys[0].rate = NonZeroU32::new(1).unwrap();
+        let router = app(limited);
+        let mut foreign: serde_json::Value = serde_json::from_slice(&payment()).unwrap();
+        foreign["paymentRequirements"]["network"] = "fake:2".into();
+        let (status, _, _) = response(
+            router.clone(),
+            request("/verify", foreign.to_string().into_bytes(), Some("token")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) =
+            response(router.clone(), request("/verify", payment(), Some("token"))).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        let supported = Request::builder()
+            .method("GET")
+            .uri("/supported")
+            .header("authorization", "Bearer token")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(response(router, supported).await.0, StatusCode::OK);
     }
 
     #[tokio::test]
