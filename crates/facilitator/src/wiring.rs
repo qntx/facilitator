@@ -1,9 +1,4 @@
 //! Ledger, mechanism, engine, probe and sweep construction.
-//!
-//! Probe balance reads use their own failover providers or clients: probe
-//! keep-alive connections must not poison settlement client pools, because
-//! r402 fails transaction sends over to another endpoint only for connect
-//! errors.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -276,14 +271,6 @@ fn build_evm(
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
-    let probe_main: Arc<dyn r402::evm::provider::Provider> = Arc::new(
-        r402::evm::rpc::RpcProvider::new(
-            &network.id,
-            parsed.clone(),
-            evm_rpc_config(network.rpc_timeout),
-        )
-        .map_err(|_| WiringError::RpcShape { index })?,
-    );
     let mut probe_providers = Vec::with_capacity(parsed.len());
     for endpoint in parsed {
         probe_providers.push(
@@ -350,7 +337,7 @@ fn build_evm(
     let probe = EvmNetworkProbe::new(
         network.id.clone(),
         probe_providers,
-        probe_main,
+        Arc::clone(&provider),
         signer_addresses,
         evm.min_native_balance,
     );
@@ -403,17 +390,6 @@ fn build_svm(
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
-    let probe_main = Arc::new(
-        r402::svm::rpc::RpcClient::new(
-            &network.id,
-            endpoints.clone(),
-            svm_rpc_config(network.rpc_timeout),
-        )
-        .map_err(|_| WiringError::Probe {
-            index,
-            network: network.id.to_string(),
-        })?,
-    );
     let submitter = Arc::new(r402::svm::rpc::RpcSubmitter::new(
         Arc::<r402::svm::rpc::RpcClient>::clone(&client),
         signers,
@@ -461,7 +437,7 @@ fn build_svm(
     let probe = SvmNetworkProbe::new(
         network.id.clone(),
         probe_clients,
-        probe_main,
+        Arc::clone(&client),
         signer_addresses,
         u128::from(svm.min_native_balance),
     );
