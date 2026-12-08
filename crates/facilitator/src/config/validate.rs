@@ -5,8 +5,6 @@ use std::time::Duration;
 
 const SVM_MAX_RETRY_BACKOFF: Duration = Duration::from_millis(747);
 
-use r402::core::limits::MAX_JSON_BYTES;
-
 use super::{Config, ConfigError, Family, Ledger, Mode, NetworkConfig};
 
 /// Validates every cross-field rule of the configuration schema.
@@ -19,14 +17,10 @@ pub fn validate(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     validate_auth(config, mode)?;
     validate_cors(config)?;
     validate_limits(config)?;
-    Ok(())
+    validate_sponsorship(config)
 }
 
 fn validate_server_and_settle(config: &Config) -> Result<(), ConfigError> {
-    let body_bytes = usize::try_from(config.server.max_body_bytes.get()).unwrap_or(usize::MAX);
-    if body_bytes > MAX_JSON_BYTES {
-        return Err(ConfigError::MaxBodyBytes);
-    }
     if config.server.request_timeout <= config.settle.timeout {
         return Err(ConfigError::RequestTimeout);
     }
@@ -143,11 +137,16 @@ fn validate_signer_use(config: &Config) -> Result<(), ConfigError> {
 }
 
 fn rpc_call_budget(network: &NetworkConfig) -> Option<Duration> {
-    let calls = network.rpc_timeout.checked_mul(3);
-    match &network.family {
-        Family::Evm(_) => calls.and_then(|call| call.checked_add(Duration::from_secs(2))),
-        Family::Svm(_) => calls.and_then(|call| call.checked_add(SVM_MAX_RETRY_BACKOFF)),
-    }
+    let per_identity_read = network.rpc_timeout.checked_mul(2)?;
+    let read = per_identity_read.checked_mul(3)?;
+    let backoff = match &network.family {
+        Family::Evm(_) => Duration::from_millis(300),
+        Family::Svm(_) => SVM_MAX_RETRY_BACKOFF,
+    };
+    let read = read.checked_add(backoff)?;
+    let endpoints = u32::try_from(network.rpc.len()).ok()?;
+    let sends = network.rpc_timeout.checked_mul(2)?.checked_mul(endpoints)?;
+    Some(read.max(sends))
 }
 
 fn validate_rpc_budget(
@@ -251,6 +250,25 @@ fn path_after_authority(origin: &str) -> bool {
     origin
         .get(scheme_end + 3..)
         .is_some_and(|rest| rest.contains('/'))
+}
+
+fn validate_sponsorship(config: &Config) -> Result<(), ConfigError> {
+    let Some(sponsorship) = &config.limits.svm.ata_sponsorship else {
+        return Ok(());
+    };
+    if !config
+        .network
+        .iter()
+        .any(|network| matches!(network.family, Family::Svm(_)))
+    {
+        return Err(ConfigError::SponsorshipWithoutSolana);
+    }
+    if let Ledger::Sqlite { path, .. } = &config.ledger
+        && path == &sponsorship.path
+    {
+        return Err(ConfigError::SponsorshipLedgerPath);
+    }
+    Ok(())
 }
 
 const fn validate_limits(config: &Config) -> Result<(), ConfigError> {

@@ -57,8 +57,6 @@ pub struct Server {
     pub listen: SocketAddr,
     /// Prometheus metrics listen address.
     pub metrics_listen: SocketAddr,
-    /// Largest request body accepted by product middleware.
-    pub max_body_bytes: NonZeroU32,
     /// End-to-end request timeout.
     #[serde(deserialize_with = "duration::deserialize")]
     pub request_timeout: Duration,
@@ -225,7 +223,7 @@ where
 }
 
 /// Rate-limit settings.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     /// Requests per minute per client IP prefix.
@@ -245,20 +243,22 @@ pub struct Limits {
 }
 
 /// Solana-specific limits.
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SvmLimits {
-    /// Associated-token-account sponsorship policy.
+    /// Associated-token-account sponsorship policy. Its presence enables sponsorship.
     #[serde(default)]
-    pub ata_sponsorship: AtaSponsorship,
+    pub ata_sponsorship: Option<AtaSponsorship>,
 }
 
 /// Associated-token-account sponsorship policy.
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AtaSponsorship {
-    /// Whether recipient ATA creation is sponsor-funded.
-    pub enabled: bool,
+    /// Sponsored ATA creations per payer per UTC day.
+    pub max_per_payer_per_day: NonZeroU32,
+    /// Product-owned SQLite store path. Relative paths resolve against the configuration directory.
+    pub path: PathBuf,
 }
 
 /// CORS settings.
@@ -337,9 +337,6 @@ impl TryFrom<RawNetwork> for NetworkConfig {
         if !matches!(namespace, "eip155" | "solana") {
             return Err(NetworkShapeError::UnsupportedNamespace);
         }
-        if raw.id.namespace() == "solana" && raw.rpc.len() != 1 {
-            return Err(NetworkShapeError::SolanaRpcCount);
-        }
         let family = match (namespace, raw.evm, raw.svm) {
             (_, Some(_), Some(_)) => return Err(NetworkShapeError::ConflictingFamilyTables),
             ("eip155", None, Some(_)) | ("solana", Some(_), None) => {
@@ -367,8 +364,6 @@ impl TryFrom<RawNetwork> for NetworkConfig {
 enum NetworkShapeError {
     #[error("network uses an unsupported namespace")]
     UnsupportedNamespace,
-    #[error("solana network rpc must contain exactly one entry")]
-    SolanaRpcCount,
     #[error("network is missing its required family table")]
     MissingFamilyTable,
     #[error("network has both evm and svm family tables")]
@@ -469,9 +464,6 @@ pub enum ConfigError {
     /// The literal-secret scan found a secret in the document.
     #[error("{0}")]
     LiteralSecret(#[from] literal::LiteralSecret),
-    /// `server.max_body_bytes` exceeds r402's JSON decode bound.
-    #[error("server.max_body_bytes exceeds the protocol JSON limit")]
-    MaxBodyBytes,
     /// `server.request_timeout` must exceed `settle.timeout`.
     #[error("server.request_timeout must be greater than settle.timeout")]
     RequestTimeout,
@@ -638,6 +630,12 @@ pub enum ConfigError {
     /// IPv6 prefix length is out of range.
     #[error("limits.ip_prefix_v6 must be at most 128")]
     Ipv6Prefix,
+    /// ATA sponsorship was configured without a Solana network.
+    #[error("limits.svm.ata_sponsorship requires at least one solana network")]
+    SponsorshipWithoutSolana,
+    /// The sponsorship store path equals the ledger path.
+    #[error("limits.svm.ata_sponsorship.path must differ from ledger.path")]
+    SponsorshipLedgerPath,
     /// An environment overlay is not a socket address.
     #[error("{variable} must parse as a socket address")]
     EnvOverlay {
@@ -672,7 +670,6 @@ pub fn load_str(text: &str, path: &Path, env: &dyn Env, mode: Mode) -> Result<Co
         path: path.to_path_buf(),
         source: Box::new(source),
     })?;
-    validate::validate(&config, mode)?;
     apply_overlays(&mut config, env)?;
     let base = path
         .parent()
@@ -682,11 +679,15 @@ pub fn load_str(text: &str, path: &Path, env: &dyn Env, mode: Mode) -> Result<Co
     for source in config.signer.values_mut() {
         source.resolve_paths(base);
     }
+    if let Some(sponsorship) = &mut config.limits.svm.ata_sponsorship {
+        resolve_path(&mut sponsorship.path, base);
+    }
     for network in &mut config.network {
         for rpc in &mut network.rpc {
             rpc.resolve_paths(base);
         }
     }
+    validate::validate(&config, mode)?;
     Ok(config)
 }
 

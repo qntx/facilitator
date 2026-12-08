@@ -45,15 +45,15 @@ tracing-subscriber          = { workspace = true }
 url                         = { workspace = true }
 rusqlite                    = { workspace = true }
 solana-address              = { workspace = true }
+alloy-primitives            = { workspace = true }
 zeroize                     = { workspace = true }
 
 [dev-dependencies]
-r402             = { workspace = true, features = ["http-client", "evm-client", "evm-server", "evm-local-signer", "svm-client", "svm-server"] }
+r402             = { workspace = true, features = ["http-client", "http-server", "evm-client", "evm-server", "evm-local-signer", "svm-client", "svm-server"] }
 r402-testkit     = { workspace = true }
 tower            = { workspace = true }
 solana-keypair   = { workspace = true }
 tempfile         = { workspace = true }
-alloy-primitives = { workspace = true }
 alloy-sol-types  = { workspace = true }
 rusqlite         = { workspace = true }
 reqwest          = { workspace = true }

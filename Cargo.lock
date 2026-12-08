@@ -3461,6 +3461,7 @@ dependencies = [
  "r402-facilitator",
  "r402-http",
  "r402-ledger-sqlite",
+ "r402-server",
  "r402-svm",
 ]
 
@@ -3524,8 +3525,14 @@ name = "r402-http"
 version = "1.0.0-alpha.0"
 source = "git+https://github.com/qntx/r402?rev=f53d39ae6453f81db72a8577a50af9925eae8bad#f53d39ae6453f81db72a8577a50af9925eae8bad"
 dependencies = [
+ "bytes",
+ "getrandom 0.4.4",
+ "http",
+ "http-body",
+ "http-body-util",
  "r402-client",
  "r402-core",
+ "r402-server",
  "reqwest",
  "tokio",
  "tower",
@@ -3542,6 +3549,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "r402-server"
+version = "1.0.0-alpha.0"
+source = "git+https://github.com/qntx/r402?rev=f53d39ae6453f81db72a8577a50af9925eae8bad#f53d39ae6453f81db72a8577a50af9925eae8bad"
+dependencies = [
+ "r402-core",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

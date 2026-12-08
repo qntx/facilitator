@@ -124,6 +124,22 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
         ));
     }
     if probe {
+        if let Some(sponsorship) = &config.limits.svm.ata_sponsorship {
+            let clock: std::sync::Arc<dyn r402::core::time::Clock> =
+                std::sync::Arc::new(r402::http::runtime::SystemClock);
+            match crate::sponsor::SponsorStore::open(
+                &sponsorship.path,
+                sponsorship.max_per_payer_per_day,
+                clock,
+            ) {
+                Ok(_) => output.push("sponsorship store: ok\n".to_owned()),
+                Err(_) => {
+                    output.push("sponsorship store: failed\n".to_owned());
+                    print_stdout(&output.concat())?;
+                    return Err(CliError::ProbeFailed);
+                }
+            }
+        }
         let wired = crate::wiring::build(
             &config,
             &signers,
@@ -139,7 +155,11 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
         let mut failed = !snapshot.ledger;
         for network in &snapshot.networks {
             let chain = network.chain.as_str();
-            if !matches!(network.chain, crate::probe::Check::Ok) {
+            if network
+                .endpoints
+                .iter()
+                .any(|endpoint| !matches!(endpoint, crate::ready::Check::Ok))
+            {
                 failed = true;
             }
             let signer_text = network
@@ -163,9 +183,15 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
+            let endpoints = network
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
             output.push(format!(
-                "network {}: chain={} {}\n",
-                network.id, chain, signer_text
+                "network {}: chain={} endpoints={} {}\n",
+                network.id, chain, endpoints, signer_text
             ));
         }
         if failed {
@@ -222,7 +248,7 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
     }
     let request_timeout = settings.request_timeout;
     let app = crate::http::router(wired.facilitator.clone(), settings, ready.clone());
-    let metrics_app = crate::metrics::router(metrics_handle);
+    let metrics_app = crate::metrics::router(metrics_handle, wired.facilitator.clone());
     let sweep = wired.sqlite.map(crate::wiring::spawn_sweep);
     let plan = crate::lifecycle::ServePlan {
         app,
