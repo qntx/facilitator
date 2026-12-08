@@ -36,8 +36,11 @@ metrics, logs and lifecycle.
   (zeroize on drop, no `Display`, redacted `Debug`). Signer addresses are
   derived at startup and logged at `info` — addresses only, never keys.
 - The key file must not be group- or world-readable (`mode & 0o077 != 0`
-  is fatal). On non-unix targets `kind = "file"` is refused at load
-  time.
+  is fatal). The one exception is a file below systemd's
+  `$CREDENTIALS_DIRECTORY`, where `LoadCredential` exposes credentials as
+  0440 in a per-service directory and grants the service user access by
+  ACL; there the group-read bit alone is accepted. On non-unix targets
+  `kind = "file"` is refused at load time.
 - Whoever can read the key source can sign transactions for the
   configured accounts. Run the facilitator as a dedicated user and give
   the key source to that user only.

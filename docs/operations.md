@@ -134,9 +134,13 @@ systemctl enable --now facilitator
 
 `DynamicUser=yes` and `StateDirectory=facilitator` create a dynamic user and
 `/var/lib/facilitator` with mode 0700. `LoadCredential` makes each source
-available as a regular 0400 file owned by that user under
-`/run/credentials/facilitator.service/`; the systemd configuration must use
-those paths for signer keys and RPC URL files.
+available under `/run/credentials/facilitator.service/`; systemd exposes those
+files as 0440 in a confined per-service directory and uses ACLs to grant only
+the service user access. The product accepts that single group-read bit only
+below its `$CREDENTIALS_DIRECTORY`; ordinary secret files outside systemd
+credentials must still have no group or other permission bits. The systemd
+configuration must use the `/run/credentials/facilitator.service/` paths for
+signer keys and RPC URL files.
 
 `KillSignal=SIGTERM` starts the ordered drain. `TimeoutStopSec` must exceed
 `settle.shutdown_grace + server.request_timeout` so systemd does not SIGKILL

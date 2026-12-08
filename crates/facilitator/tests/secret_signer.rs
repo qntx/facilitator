@@ -93,6 +93,23 @@ mod tests {
             source_file(file.clone()).load(&env).unwrap_err(),
             SecretError::FileUnreadable { .. }
         ));
+        write_file(&file, "file-value", 0o640);
+        let systemd_env =
+            FakeEnv::new().with("CREDENTIALS_DIRECTORY", temp.path().to_str().unwrap());
+        assert_eq!(
+            source_file(file.clone())
+                .load(&systemd_env)
+                .unwrap()
+                .as_str(),
+            "file-value"
+        );
+        for mode in [0o644, 0o660] {
+            write_file(&file, "file-value", mode);
+            assert!(matches!(
+                source_file(file.clone()).load(&systemd_env).unwrap_err(),
+                SecretError::FilePermissions { .. }
+            ));
+        }
         write_file(&file, "file-value", 0o600);
 
         assert!(matches!(

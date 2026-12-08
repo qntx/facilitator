@@ -68,7 +68,10 @@ impl SecretSource {
     /// Loads the secret.
     ///
     /// Files must be regular files after following symlinks, readable and have no
-    /// group or other permission bits on Unix. Non-Unix file sources are refused.
+    /// group or other permission bits on Unix. A group-read bit is accepted only
+    /// inside the systemd `$CREDENTIALS_DIRECTORY`, where systemd uses a confined
+    /// per-service directory and ACLs rather than the group bits for access control.
+    /// Non-Unix file sources are refused.
     /// Environment variables must be set and non-empty. Trailing CR/LF bytes are
     /// trimmed while the untrimmed buffer is zeroized.
     ///
@@ -76,7 +79,7 @@ impl SecretSource {
     /// Returns a typed [`SecretError`] naming the file or variable, never the value.
     pub fn load(&self, env: &dyn Env) -> Result<Secret, SecretError> {
         match self {
-            Self::File { path } => load_file(path),
+            Self::File { path } => load_file(path, env),
             Self::Env { var } => load_env(env, var),
         }
     }
@@ -134,12 +137,26 @@ pub enum SecretError {
     },
 }
 
-fn load_file(path: &Path) -> Result<Secret, SecretError> {
-    load_file_unix(path)
+fn load_file(path: &Path, env: &dyn Env) -> Result<Secret, SecretError> {
+    load_file_unix(path, env)
 }
 
 #[cfg(unix)]
-fn load_file_unix(path: &Path) -> Result<Secret, SecretError> {
+fn systemd_credentials_file(path: &Path, env: &dyn Env) -> bool {
+    let Some(directory) = env.var("CREDENTIALS_DIRECTORY") else {
+        return false;
+    };
+    let Ok(directory) = std::fs::canonicalize(directory) else {
+        return false;
+    };
+    let Ok(file) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    file.starts_with(directory)
+}
+
+#[cfg(unix)]
+fn load_file_unix(path: &Path, env: &dyn Env) -> Result<Secret, SecretError> {
     use std::os::unix::fs::PermissionsExt;
 
     let metadata = match std::fs::metadata(path) {
@@ -161,7 +178,9 @@ fn load_file_unix(path: &Path) -> Result<Secret, SecretError> {
         });
     }
     let mode = metadata.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
+    let group_other = mode & 0o077;
+    let systemd_credential = group_other == 0o040 && systemd_credentials_file(path, env);
+    if group_other != 0 && !systemd_credential {
         return Err(SecretError::FilePermissions {
             path: path.to_path_buf(),
             mode,
@@ -182,7 +201,7 @@ fn load_file_unix(path: &Path) -> Result<Secret, SecretError> {
 }
 
 #[cfg(not(unix))]
-fn load_file_unix(_path: &Path) -> Result<Secret, SecretError> {
+fn load_file_unix(_path: &Path, _env: &dyn Env) -> Result<Secret, SecretError> {
     Err(SecretError::FileUnsupported)
 }
 
