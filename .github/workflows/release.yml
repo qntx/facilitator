@@ -128,4 +128,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME"             dist/facilitator-x86_64-unknown-linux-gnu             dist/facilitator-x86_64-unknown-linux-gnu.sha256             --generate-notes
+          gh release create "$GITHUB_REF_NAME" dist/facilitator-x86_64-unknown-linux-gnu dist/facilitator-x86_64-unknown-linux-gnu.sha256 --generate-notes
