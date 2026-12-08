@@ -35,7 +35,7 @@ LABEL org.opencontainers.image.title="facilitator" \
       org.opencontainers.image.created="${IMAGE_CREATED}" \
       org.opencontainers.image.version="${IMAGE_VERSION}"
 COPY --from=builder --chown=0:0 --chmod=0555 /facilitator /usr/local/bin/facilitator
-COPY --from=builder --chown=65532:65532 /image-var-lib/facilitator /var/lib/facilitator
+COPY --from=builder --chown=65532:65532 --chmod=0700 /image-var-lib/facilitator /var/lib/facilitator
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/facilitator"]
 CMD ["serve", "--config", "/etc/facilitator/facilitator.toml"]
