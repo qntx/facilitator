@@ -7,16 +7,16 @@ ARG RUST_IMAGE=docker.io/library/rust:1.100-slim-bookworm@sha256:e7e97f5b70b6b2d
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
 FROM ${RUST_IMAGE} AS builder
-ARG TARGETPLATFORM
+ARG TARGETARCH
 ARG SOURCE_DATE_EPOCH=0
 ENV CARGO_INCREMENTAL=0
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 ENV RUSTFLAGS="--remap-path-prefix=/src=. --remap-path-prefix=/usr/local/cargo/registry=/deps --remap-path-prefix=/usr/local/cargo/git=/git-deps"
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,id=facilitator-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry \
-    --mount=type=cache,id=facilitator-cargo-git-${TARGETPLATFORM},target=/usr/local/cargo/git \
-    --mount=type=cache,id=facilitator-target-${TARGETPLATFORM},target=/build/target \
+RUN --mount=type=cache,id=facilitator-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=facilitator-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=facilitator-target-${TARGETARCH},target=/build/target,sharing=locked \
     set -eu; \
     command -v gcc >/dev/null; \
     cargo build --release --locked -p facilitator --bin facilitator --target-dir /build/target; \
