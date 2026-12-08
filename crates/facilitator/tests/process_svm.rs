@@ -39,9 +39,6 @@ mod tests {
 
     static SVM_LOCK: Mutex<()> = Mutex::const_new(());
 
-    // 18_667 is the validator's RPC pubsub port (RPC_PORT + 1).
-    const FAILOVER_FORWARDER_PORT: u16 = 18_663;
-
     struct Seller {
         task: tokio::task::JoinHandle<()>,
     }
@@ -323,8 +320,11 @@ mod tests {
             ));
             return;
         };
-        let forwarder =
-            TcpForwarder::start(FAILOVER_FORWARDER_PORT, chain.validator.url.clone()).await;
+        let forwarder = TcpForwarder::start(
+            crate::process::SVM_FAILOVER_FORWARDER_PORT,
+            chain.validator.url.clone(),
+        )
+        .await;
         let config = write_svm_config(temp.path(), &chain, &chain.network);
         let mut facilitator = FacilitatorProcess::spawn(
             &config,

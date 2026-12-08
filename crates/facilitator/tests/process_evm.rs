@@ -445,7 +445,11 @@ mod tests {
         let temp = tempdir();
         let spec = EvmConfigSpec::default();
         let config = write_evm_config(temp.path(), &chain, &spec);
-        let delayed_rpc = DelayedRpc::start(18_655, chain.anvil.url.clone()).await;
+        let delayed_rpc = DelayedRpc::start(
+            crate::process::EVM_DELAYED_RPC_PORT,
+            chain.anvil.url.clone(),
+        )
+        .await;
         let mut facilitator = FacilitatorProcess::spawn(
             &config,
             &temp.path().join("facilitator.stderr"),
