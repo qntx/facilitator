@@ -21,10 +21,7 @@ RUN --mount=type=cache,id=facilitator-cargo-registry,target=/usr/local/cargo/reg
     command -v gcc >/dev/null; \
     cargo build --release --locked -p facilitator --bin facilitator --target-dir /build/target; \
     cp /build/target/release/facilitator /facilitator; \
-    install -d -m 0700 -o 65532 -g 65532 /image-var-lib/facilitator; \
-    touch /image-var-lib/facilitator/.keep; \
-    chown 65532:65532 /image-var-lib/facilitator/.keep; \
-    chmod 0600 /image-var-lib/facilitator/.keep
+    install -d -m 0700 -o 65532 -g 65532 /image-var-lib/facilitator
 
 FROM ${DISTROLESS_IMAGE}
 ARG IMAGE_CREATED=1970-01-01T00:00:00Z
