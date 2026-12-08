@@ -56,12 +56,12 @@ metrics, logs and lifecycle.
 - `server.metrics_listen` serves `GET /metrics` (Prometheus text format)
   with no authentication. It must be bound to a private interface or
   loopback; an operator who exposes it leaks request and refusal rates,
-  operation timings, signer balances and addresses, and readiness state.
+  operation timings, signer balances and addresses, readiness state, and ATA sponsorship decision counts.
 - The metrics series carry only closed label sets: operation, network,
   scheme, status, outcome, kind, reason, probe, component, signer (one
   of the facilitator's own signer addresses). A request can carry an
   arbitrary CAIP-2 network string; an unknown one maps to the fixed
-  label `other` so a caller cannot grow metric cardinality.
+  label `none` when no registration served it, so a caller cannot grow metric cardinality beyond the configured networks.
 
 ### Ledger
 
@@ -80,6 +80,17 @@ metrics, logs and lifecycle.
   recorded but never sent answers `settlement_pending` until the payment
   validity window ends.
 
+### ATA sponsorship store
+
+- When `[limits.svm.ata_sponsorship]` is configured, its SQLite file is owned by
+  this product and is separate from r402's settlement ledger. It records only
+  UTC day, network, payer and charged account count. Whoever can write it can
+  reset or exhaust sponsorship budgets; give it to the facilitator's user only.
+- A granted charge is committed before sponsorship is authorized and is never
+  refunded, including when the process crashes before sending the transaction.
+  The limit is per UTC calendar day, so a payer can receive up to twice the
+  configured limit around midnight UTC.
+
 ### Authentication and limits
 
 - `Authorization: Bearer <token>` is checked against the SHA-256 digests
@@ -89,15 +100,17 @@ metrics, logs and lifecycle.
   completely absent header may use anonymous access; a present malformed
   or non-matching header is still `401`. Anonymous access is logged at
   `warn` once at startup.
-- Per-key limiting uses one bounded direct `governor` limiter per
-  configured key. Per-client-prefix limiting uses one keyed `governor`
+- Per-key network scopes and limiting run inside r402's authorisation hook
+  after decode and before mechanism or ledger work, using one bounded direct
+  `governor` limiter per configured key. Per-client-prefix limiting uses one keyed `governor`
   map bounded by `limits.max_clients` plus entries created by concurrent
   requests already in flight. Before a request is checked, the map is
   compacted with `retain_recent` when it reaches the configured bound
   (stale GCRA entries become evictable after one emission interval); if
   it remains full the request is refused as `429 clients_full` with
-  `Retry-After: 1`. Rate refusals happen before the request reaches
-  r402, so no ledger reservation can happen.
+  `Retry-After: 1`. Client-prefix refusals happen before the request reaches
+  r402; key-scope and key-rate refusals happen in r402's hook before mechanism
+  or ledger work, so no ledger reservation can happen.
 - The `Idempotency-Key` header is never read, rewritten or removed by
   the product.
 
