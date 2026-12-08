@@ -21,6 +21,42 @@ It runs, in CI order: `fmt-check`, `taplo`, `lint`, `test`, `features`,
 `.github/nightly-toolchain` is bumped by a maintainer pull request that
 also fixes any new lints.
 
+## Deviations from the product design
+
+- Process-level chain tests live in `crates/facilitator/tests/` because they
+  need `CARGO_BIN_EXE_facilitator`.
+- `[[network]].rpc` entries have no `weight`: r402 provides ordered failover
+  only.
+- `[network.evm] legacy/gas_cap/max_priority_fee_per_gas` bound transaction
+  shape and chain fees; `[network.svm] max_compute_unit_price` bounds priority
+  fees; `[ledger] capacity/busy_timeout` bound memory and writer waits;
+  `[limits] ip_prefix_v4/v6, max_clients, trusted_proxy_hops` bound client-key
+  memory and proxy handling; `[cors]` explicitly enables browser cross-origin
+  access.
+- `limits.svm.ata_sponsorship` is enabled by the table's presence and requires
+  `path`; sponsorship without a per-payer budget is not configurable, so there
+  is no `enabled` flag.
+- C6 requires `shutdown_grace` to exceed the largest RPC call budget rather
+  than merely reaching `settle.timeout`.
+- `auth.key[*].sha256` is exempt from the 64-hex literal-secret rule because
+  it is a digest of the bearer token, not the token.
+- `/supported` requires authentication but has no scope check and is not
+  charged to the per-key limit; it is static and cheap.
+- 401, client-prefix 429, `clients_full` 429 and 404 have product response
+  bodies; 403, per-key 429 and 413 use r402's response shapes. The product
+  adds the per-key `Retry-After` header because r402's `Denial` cannot carry
+  that value.
+- `/healthz` stays 200 while draining because it is process liveness, not
+  traffic readiness.
+- A second termination signal exits with code 1 instead of waiting for the
+  graceful drain.
+- Kill/restart durability scenarios run on EVM only; SVM process tests cover
+  end-to-end settlement, failover and sponsorship instead.
+- At startup a wrong-chain endpoint is fatal, while an individually
+  unreachable endpoint is a warning when another endpoint of that network
+  proved identity. `check --probe` is stricter and fails when any endpoint is
+  not `ok`.
+
 ## Invariants no check enforces
 
 - `#![forbid(unsafe_code)]` lives in the crate root. No `unwrap`, `expect`,
