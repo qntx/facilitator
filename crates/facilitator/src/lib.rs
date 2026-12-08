@@ -64,7 +64,7 @@
 //! path = "/run/secrets/evm-hot.key"
 //!
 //! [[network]]
-//! id = "eip155:8453"                 # CAIP-2; eip155 or solana only
+//! id = "eip155:8453"                 # canonical decimal u64 chain id
 //! schemes = ["exact"]
 //! signers = ["evm-hot"]
 //! rpc = [{ url_env = "BASE_RPC_URL" }, { url_file = "/run/secrets/base-rpc" }]
@@ -79,7 +79,7 @@
 //! min_native_balance = "10000000000000000"
 //!
 //! [[network]]
-//! id = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+//! id = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp" # exactly 32 characters
 //! schemes = ["exact"]
 //! signers = ["svm-hot"]
 //! rpc = [{ url_env = "SOLANA_RPC_URL_1" }, { url_env = "SOLANA_RPC_URL_2" }]
@@ -90,6 +90,10 @@
 //! max_compute_unit_price = 5000000
 //! min_native_balance = 100000000
 //! ```
+//!
+//! `eip155` references must be canonical decimal chain ids accepted by r402;
+//! `solana` references must be exactly 32 characters, as r402's RPC client
+//! requires.
 //!
 //! Relative ledger, signer-file and RPC-file paths resolve against the directory
 //! containing the configuration file. Literal private keys and literal RPC URLs are

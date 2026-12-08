@@ -600,6 +600,12 @@ pub enum ConfigError {
         /// Network array index.
         index: usize,
     },
+    /// A network reference is not valid for its family.
+    #[error("network[{index}].id reference is not valid for its family")]
+    NetworkReference {
+        /// Network array index.
+        index: usize,
+    },
     /// EVM maximum fee must be nonzero.
     #[error("network[{index}].evm.max_fee_per_gas must be greater than zero")]
     EvmZeroMaxFee {

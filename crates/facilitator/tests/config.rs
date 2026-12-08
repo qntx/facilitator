@@ -505,6 +505,30 @@ min_native_balance = "10000000000000000"
     }
 
     #[test]
+    fn c24_network_references_match_family_rules() {
+        let max_evm = BASELINE.replace("eip155:31337", "eip155:18446744073709551615");
+        accept(&max_evm);
+        let overflowing_evm = BASELINE.replace("eip155:31337", "eip155:18446744073709551616");
+        assert!(matches!(
+            refuse(&overflowing_evm),
+            ConfigError::NetworkReference { index: 0 }
+        ));
+
+        let signer = "\n[signer.svm-hot]\nkind = \"env\"\nvar = \"SVM_KEY\"\n";
+        let network = solana_network("\"svm-hot\"", "{ url_env = \"SVM_RPC\" }");
+        let valid = format!("{BASELINE}{signer}{network}");
+        accept(&valid);
+        let short = valid.replace(
+            "11111111111111111111111111111111",
+            "1111111111111111111111111111111",
+        );
+        assert!(matches!(
+            refuse(&short),
+            ConfigError::NetworkReference { index: 1 }
+        ));
+    }
+
+    #[test]
     fn type_level_rules_refuse_bad_values() {
         accept(BASELINE);
         let cases = [

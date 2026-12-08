@@ -80,6 +80,15 @@ fn validate_network_shape(index: usize, network: &NetworkConfig) -> Result<(), C
     if network.rpc.is_empty() {
         return Err(ConfigError::EmptyRpc { index });
     }
+    match &network.family {
+        Family::Evm(_) if r402::evm::networks::chain_id(&network.id).is_none() => {
+            return Err(ConfigError::NetworkReference { index });
+        }
+        Family::Svm(_) if network.id.reference().chars().count() != 32 => {
+            return Err(ConfigError::NetworkReference { index });
+        }
+        _ => {}
+    }
     if let Family::Evm(evm) = &network.family
         && network.id.namespace() == "eip155"
     {
