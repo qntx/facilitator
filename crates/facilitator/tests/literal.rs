@@ -33,7 +33,6 @@ mod tests {
 [server]
 listen = "127.0.0.1:8402"
 metrics_listen = "127.0.0.1:9402"
-max_body_bytes = 65536
 request_timeout = "30s"
 {extra}
 
@@ -60,9 +59,6 @@ ip_prefix_v4 = 32
 ip_prefix_v6 = 64
 max_clients = 65536
 
-[limits.svm.ata_sponsorship]
-enabled = false
-
 [signer.evm-hot]
 kind = "env"
 var = "EVM_KEY"
@@ -72,7 +68,7 @@ id = "eip155:31337"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{{ url_env = "EVM_RPC" }}]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.evm]
 confirmations = 1

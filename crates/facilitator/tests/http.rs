@@ -21,7 +21,7 @@ mod tests {
     use axum::http::{Request, StatusCode, header};
     use facilitator::http::{HttpKey, HttpSettings, ReadyHandle, router as product_router};
     use facilitator::metrics::MetricsObserver;
-    use facilitator::probe::Check;
+    use facilitator::ready::Check;
     use facilitator::ready::{NetworkSnapshot, Snapshot};
     use r402::core::ledger::MemoryLedger;
     use r402::core::network::NetworkPattern;
@@ -66,7 +66,10 @@ mod tests {
             max_in_flight: 10,
         })
         .register(
-            [NetworkPattern::Exact("fake:1".parse().unwrap())],
+            [
+                NetworkPattern::Exact("fake:1".parse().unwrap()),
+                NetworkPattern::Exact("fake:2".parse().unwrap()),
+            ],
             Arc::new(FakeMechanism::scripted(&[ChainScript::confirmed()]).unwrap()),
         )
         .observer(Arc::new(MetricsObserver))
@@ -77,7 +80,6 @@ mod tests {
     fn settings() -> HttpSettings {
         HttpSettings {
             request_timeout: Duration::from_secs(2),
-            max_body_bytes: 65_536,
             anonymous: false,
             keys: vec![HttpKey {
                 id: "key".to_owned(),
@@ -92,7 +94,6 @@ mod tests {
             max_clients: 100,
             trusted_proxy_hops: 0,
             cors_origins: Vec::new(),
-            networks: BTreeSet::from(["fake:1".to_owned()]),
         }
     }
 
@@ -103,6 +104,7 @@ mod tests {
                 id: "fake:1".to_owned(),
                 ready: true,
                 chain: Check::Ok,
+                endpoints: vec![Check::Ok],
                 signers: Vec::new(),
             }],
         };
@@ -347,7 +349,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_body_unknown_paths_and_ops_routes() {
         let router = app(settings());
-        let big = vec![b'x'; 65_537];
+        let big = vec![b'x'; r402::core::limits::MAX_JSON_BYTES + 1];
         assert_eq!(
             response(router.clone(), request("/verify", big, Some("token")))
                 .await
@@ -555,8 +557,9 @@ mod tests {
         assert!(rendered.contains("facilitator_requests_total"));
         assert!(rendered.contains("facilitator_refusals_total"));
         assert!(rendered.contains("operation=\"verify\""));
+        assert!(rendered.contains("outcome=\"accepted\""));
         assert!(rendered.contains("network=\"fake:1\""));
-        assert!(rendered.contains("scheme=\"other\""));
+        assert!(rendered.contains("scheme=\"fake\""), "{rendered}");
         assert!(rendered.contains("reason=\"unauthorized\""));
     }
 

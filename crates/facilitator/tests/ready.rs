@@ -5,7 +5,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use facilitator::probe::{Check, NetworkProbe, NetworkStatus, SignerStatus};
+    use facilitator::ready::{Check, NetworkProbe, NetworkStatus, SignerStatus};
     use facilitator::ready::{
         Readiness, ReadyStatus, Snapshot, StartupError, startup_check, status,
     };
@@ -42,7 +42,7 @@ mod tests {
         Arc::new(FakeProbe {
             network: reference.parse().unwrap(),
             status: NetworkStatus {
-                chain,
+                endpoints: vec![chain],
                 signers: vec![SignerStatus {
                     address: "signer".to_owned(),
                     balance,
@@ -81,6 +81,7 @@ mod tests {
                 id: "eip155:1".to_owned(),
                 ready: true,
                 chain: Check::Ok,
+                endpoints: vec![Check::Ok],
                 signers: vec![SignerStatus {
                     address: "signer".to_owned(),
                     balance: Some(10),
@@ -122,6 +123,13 @@ mod tests {
             &'a self,
             _lease: &'a Lease,
         ) -> r402::core::BoxFuture<'a, Result<(), LedgerError>> {
+            Box::pin(async { Err(LedgerError::Full) })
+        }
+
+        fn stats(
+            &self,
+        ) -> r402::core::BoxFuture<'_, Result<r402::core::settlement::LedgerStats, LedgerError>>
+        {
             Box::pin(async { Err(LedgerError::Full) })
         }
     }
@@ -242,6 +250,7 @@ mod tests {
                 id: "eip155:1".to_owned(),
                 ready: false,
                 chain: Check::Mismatch,
+                endpoints: vec![Check::Mismatch],
                 signers: Vec::new(),
             }],
         };
@@ -249,13 +258,14 @@ mod tests {
             startup_check(&mismatch),
             Err(StartupError::ChainIdentity { .. })
         ));
-        for chain in [Check::Unreachable, Check::Timeout, Check::Malformed] {
+        for chain in [Check::Unreachable, Check::Timeout] {
             let snapshot = Snapshot {
                 ledger: true,
                 networks: vec![facilitator::ready::NetworkSnapshot {
                     id: "eip155:1".to_owned(),
                     ready: false,
                     chain,
+                    endpoints: vec![chain],
                     signers: Vec::new(),
                 }],
             };

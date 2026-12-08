@@ -373,7 +373,7 @@ impl Default for EvmConfigSpec {
             second_network: false,
             chain_id: CHAIN_ID,
             settle_timeout: "20s".to_owned(),
-            shutdown_grace: "6s".to_owned(),
+            shutdown_grace: "7s".to_owned(),
             request_timeout: "25s".to_owned(),
         }
     }
@@ -413,7 +413,6 @@ min_native_balance = "1"
 [server]
 listen = "127.0.0.1:{EVM_API_PORT}"
 metrics_listen = "127.0.0.1:{EVM_METRICS_PORT}"
-max_body_bytes = 65536
 request_timeout = "{}"
 
 [settle]
@@ -437,9 +436,6 @@ ip_prefix_v4 = 32
 ip_prefix_v6 = 64
 max_clients = 1000
 trusted_proxy_hops = 0
-
-[limits.svm.ata_sponsorship]
-enabled = false
 
 [signer.evm-hot]
 kind = "file"

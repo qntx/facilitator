@@ -11,7 +11,7 @@ mod tests {
         reason = "test fixtures use compact scripted setup"
     )]
 
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::io;
     use std::net::SocketAddr;
     use std::num::NonZeroU32;
@@ -22,7 +22,7 @@ mod tests {
     use facilitator::http::{HttpSettings, ReadyHandle, router as product_router};
     use facilitator::lifecycle::{Exit, ServePlan, Signal};
     use facilitator::metrics::MetricsObserver;
-    use facilitator::probe::Check;
+    use facilitator::ready::Check;
     use facilitator::ready::{NetworkSnapshot, Snapshot};
     use r402::core::ledger::MemoryLedger;
     use r402::core::network::NetworkPattern;
@@ -73,6 +73,7 @@ mod tests {
                 id: "fake:1".to_owned(),
                 ready: true,
                 chain: Check::Ok,
+                endpoints: vec![Check::Ok],
                 signers: Vec::new(),
             }],
         };
@@ -86,7 +87,6 @@ mod tests {
     fn settings() -> HttpSettings {
         HttpSettings {
             request_timeout: Duration::from_secs(1),
-            max_body_bytes: 65_536,
             anonymous: true,
             keys: Vec::new(),
             ip_rate: NonZeroU32::new(1000).unwrap(),
@@ -95,7 +95,6 @@ mod tests {
             max_clients: 100,
             trusted_proxy_hops: 0,
             cors_origins: Vec::new(),
-            networks: BTreeSet::from(["fake:1".to_owned()]),
         }
     }
 
@@ -289,7 +288,9 @@ mod tests {
         let bytes = payment();
         let settle_engine = engine.clone();
         let settle = tokio::spawn(async move {
-            settle_engine.handle_settle(Ok(&bytes), &[]).await;
+            settle_engine
+                .handle_settle(Ok(&bytes), &[], |_, _| Ok(()))
+                .await;
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let report = engine.shutdown(Duration::ZERO).await;

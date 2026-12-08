@@ -15,7 +15,7 @@ use r402::http::runtime::{SystemClock, SystemRandom, TokioRuntime};
 use r402::http::{RemoteConfig, RemoteFacilitator};
 use r402::server::{Offer, ResourceServer, Route};
 use r402::svm::client::{ClientConfig, ExactSvmClient};
-use r402::svm::rpc::{RpcClient, RpcConfig};
+use r402::svm::rpc::{RpcClient, RpcConfig, RpcEndpoint};
 use r402::svm::server::ExactSvmServer;
 use r402::svm::signer::LocalSigner;
 use serde_json::{Value, json};
@@ -341,7 +341,6 @@ pub fn svm_config(network: &str) -> String {
 [server]
 listen = "127.0.0.1:{SVM_API_PORT}"
 metrics_listen = "127.0.0.1:{SVM_METRICS_PORT}"
-max_body_bytes = 65536
 request_timeout = "11s"
 
 [settle]
@@ -349,7 +348,7 @@ timeout = "10s"
 backoff_initial = "100ms"
 backoff_max = "1s"
 max_in_flight = 32
-shutdown_grace = "4s"
+shutdown_grace = "8s"
 
 [ledger]
 backend = "sqlite"
@@ -374,9 +373,6 @@ ip_prefix_v4 = 32
 ip_prefix_v6 = 64
 max_clients = 1000
 trusted_proxy_hops = 0
-
-[limits.svm.ata_sponsorship]
-enabled = false
 
 [signer.svm-hot]
 kind = "file"
@@ -476,7 +472,9 @@ impl SvmPayments {
         .unwrap();
         let signer: Arc<dyn r402::svm::signer::Signer> =
             Arc::new(LocalSigner::from_base58(&chain.client_secret_b58()).unwrap());
-        let rpc = Arc::new(RpcClient::new(&chain.validator.url, RpcConfig::default()).unwrap());
+        let network = chain.network.parse().unwrap();
+        let endpoint = RpcEndpoint::parse(&chain.validator.url).unwrap();
+        let rpc = Arc::new(RpcClient::new(&network, vec![endpoint], RpcConfig::default()).unwrap());
         let mechanism: Arc<dyn ClientMechanism> =
             Arc::new(ExactSvmClient::new(signer, rpc, ClientConfig::default()).unwrap());
         let client = Client::builder(Arc::new(SystemClock))

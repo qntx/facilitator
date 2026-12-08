@@ -24,7 +24,6 @@ mod tests {
 [server]
 listen = "127.0.0.1:8402"
 metrics_listen = "127.0.0.1:9402"
-max_body_bytes = 65536
 request_timeout = "30s"
 
 [settle]
@@ -61,7 +60,7 @@ id = "eip155:31337"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.evm]
 confirmations = 1
@@ -75,7 +74,7 @@ id = "solana:11111111111111111111111111111111"
 schemes = ["exact"]
 signers = ["svm-hot"]
 rpc = [{ url_env = "SVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.svm]
 commitment = "confirmed"
@@ -141,7 +140,7 @@ id = "eip155:1"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.evm]
 confirmations = 1
@@ -156,7 +155,7 @@ id = "solana:22222222222222222222222222222222"
 schemes = ["exact"]
 signers = ["svm-hot"]
 rpc = [{ url_env = "SVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.svm]
 commitment = "confirmed"

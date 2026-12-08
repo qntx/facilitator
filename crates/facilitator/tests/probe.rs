@@ -1,86 +1,58 @@
-//! Network probe tests against a local JSON-RPC server.
+//! Network probe tests against local JSON-RPC servers.
 
 #[cfg(test)]
 mod common;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
-    use axum::extract::{Json, State};
+    use axum::extract::Json;
     use axum::response::Json as ResponseJson;
-    use facilitator::probe::{Check, EvmProbe, NetworkProbe, SvmProbe};
-    use facilitator::secret::{Env, Secret, SecretSource};
+    use facilitator::chain::{EvmNetworkProbe, SvmNetworkProbe};
+    use facilitator::ready::{Check, NetworkProbe};
+    use r402::evm::provider::Provider as EvmProvider;
+    use r402::evm::rpc::{RpcConfig as EvmRpcConfig, RpcEndpoint as EvmEndpoint, RpcProvider};
+    use r402::http::runtime::TokioRuntime;
+    use r402::svm::rpc::{RpcClient, RpcConfig as SvmRpcConfig, RpcEndpoint as SvmEndpoint};
     use serde_json::Value;
 
-    struct FakeEnv(HashMap<String, String>);
-
-    impl Env for FakeEnv {
-        fn var(&self, name: &str) -> Option<String> {
-            self.0.get(name).cloned()
-        }
-    }
-
-    fn secret(url: String) -> Secret {
-        let env = FakeEnv(HashMap::from([("URL".to_owned(), url)]));
-        SecretSource::Env {
-            var: "URL".to_owned(),
-        }
-        .load(&env)
-        .unwrap()
-    }
-
-    async fn rpc(State(big): State<bool>, Json(body): Json<Value>) -> ResponseJson<Value> {
+    async fn rpc(Json(body): Json<Value>) -> ResponseJson<Value> {
         let method = body.get("method").and_then(Value::as_str).unwrap_or("");
         let result = match method {
-            "eth_chainId" => {
-                if big {
-                    return ResponseJson(
-                        serde_json::json!({"jsonrpc":"2.0","id":1,"result":"0x7a69"}),
-                    );
-                }
-                serde_json::json!("0x7a69")
-            }
-            "eth_getBalance" => {
-                if big {
-                    let padding = "0".repeat(70_000);
-                    return ResponseJson(
-                        serde_json::json!({"jsonrpc":"2.0","id":1,"result":padding}),
-                    );
-                }
-                serde_json::json!("0xde0b6b3a7640000")
-            }
+            "eth_chainId" => serde_json::json!("0x7a69"),
+            "eth_getBalance" => serde_json::json!("0xde0b6b3a7640000"),
             "getGenesisHash" => serde_json::json!("11111111111111111111111111111111"),
             "getBalance" => serde_json::json!({"context":{"slot":1},"value":100_000_000}),
             _ => serde_json::json!(null),
         };
-        ResponseJson(serde_json::json!({"jsonrpc":"2.0","id":1,"result":result}))
-    }
-
-    async fn rpc_error(Json(_body): Json<Value>) -> ResponseJson<Value> {
         ResponseJson(
-            serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no"}}),
+            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or(serde_json::json!(1)),"result":result}),
         )
     }
 
-    async fn malformed(Json(body): Json<Value>) -> ResponseJson<Value> {
+    async fn wrong(Json(body): Json<Value>) -> ResponseJson<Value> {
         let method = body.get("method").and_then(Value::as_str).unwrap_or("");
-        let result = if method == "eth_chainId" {
-            serde_json::json!("not-hex")
-        } else {
-            serde_json::json!("0x1")
+        let result = match method {
+            "eth_chainId" => serde_json::json!("0x1"),
+            "getGenesisHash" => serde_json::json!("4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"),
+            _ => serde_json::json!(null),
         };
-        ResponseJson(serde_json::json!({"jsonrpc":"2.0","id":1,"result":result}))
+        ResponseJson(
+            serde_json::json!({"jsonrpc":"2.0","id":body.get("id").cloned().unwrap_or(serde_json::json!(1)),"result":result}),
+        )
     }
 
-    fn server(big: bool) -> String {
+    async fn hang() {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+
+    fn server() -> String {
         let app = axum::Router::new()
             .route("/ok", axum::routing::post(rpc))
-            .route("/big", axum::routing::post(rpc))
-            .route("/error", axum::routing::post(rpc_error))
-            .route("/malformed", axum::routing::post(malformed))
-            .with_state(big);
+            .route("/wrong", axum::routing::post(wrong))
+            .route("/hang", axum::routing::post(hang));
         let listener = crate::common::bind_listener().unwrap();
         listener.set_nonblocking(true).unwrap();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
@@ -91,24 +63,101 @@ mod tests {
         format!("http://{address}")
     }
 
-    fn evm_probe(url: String) -> EvmProbe {
-        EvmProbe::new(
-            "eip155:31337".parse().unwrap(),
-            vec![secret(url)],
-            31_337,
-            vec!["0x0000000000000000000000000000000000000001".to_owned()],
+    fn evm_config(timeout: Duration) -> EvmRpcConfig {
+        EvmRpcConfig {
+            timeout,
+            retries: 0,
+            backoff_initial: Duration::from_millis(1),
+            backoff_max: Duration::from_millis(1),
+            sleeper: Arc::new(TokioRuntime),
+            entropy: Arc::new(r402::evm::entropy::OsEntropy),
+        }
+    }
+
+    fn evm_probe(urls: &[String], timeout: Duration) -> EvmNetworkProbe {
+        let network = "eip155:31337".parse().unwrap();
+        let endpoints = urls
+            .iter()
+            .map(|url| {
+                RpcProvider::new(
+                    &network,
+                    vec![EvmEndpoint::parse(url).unwrap()],
+                    evm_config(timeout),
+                )
+                .unwrap()
+            })
+            .collect();
+        let main: Arc<dyn EvmProvider> = Arc::new(
+            RpcProvider::new(
+                &network,
+                urls.iter()
+                    .map(|url| EvmEndpoint::parse(url).unwrap())
+                    .collect(),
+                evm_config(timeout),
+            )
+            .unwrap(),
+        );
+        EvmNetworkProbe::new(
+            network,
+            endpoints,
+            main,
+            vec![
+                "0x0000000000000000000000000000000000000001"
+                    .parse()
+                    .unwrap(),
+            ],
             1,
-            Duration::from_secs(2),
         )
-        .unwrap()
+    }
+
+    fn svm_config(timeout: Duration) -> SvmRpcConfig {
+        SvmRpcConfig {
+            timeout,
+            read_retries: 0,
+            max_response_bytes: 1024 * 1024,
+        }
+    }
+
+    fn svm_probe(urls: &[String], timeout: Duration) -> SvmNetworkProbe {
+        let network = "solana:11111111111111111111111111111111".parse().unwrap();
+        let endpoints = urls
+            .iter()
+            .map(|url| {
+                RpcClient::new(
+                    &network,
+                    vec![SvmEndpoint::parse(url).unwrap()],
+                    svm_config(timeout),
+                )
+                .unwrap()
+            })
+            .collect();
+        let main = Arc::new(
+            RpcClient::new(
+                &network,
+                urls.iter()
+                    .map(|url| SvmEndpoint::parse(url).unwrap())
+                    .collect(),
+                svm_config(timeout),
+            )
+            .unwrap(),
+        );
+        SvmNetworkProbe::new(
+            network,
+            endpoints,
+            main,
+            vec!["11111111111111111111111111111111".parse().unwrap()],
+            1,
+        )
     }
 
     #[tokio::test]
     async fn evm_probe_parses_chain_and_hex_balance() {
-        let base = server(false);
-        let probe = evm_probe(format!("{base}/ok"));
-        let status = probe.probe().await;
-        assert_eq!(status.chain, Check::Ok);
+        let base = server();
+        let status = evm_probe(&[format!("{base}/ok")], Duration::from_secs(1))
+            .probe()
+            .await;
+        assert_eq!(status.chain(), Check::Ok);
+        assert_eq!(status.endpoints, vec![Check::Ok]);
         assert_eq!(
             status.signers.first().unwrap().balance,
             Some(1_000_000_000_000_000_000)
@@ -116,75 +165,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evm_probe_classifies_rpc_error_malformed_and_oversize() {
-        let base = server(false);
-        let error = evm_probe(format!("{base}/error")).probe().await;
-        assert_eq!(error.chain, Check::Malformed);
-        let malformed = evm_probe(format!("{base}/malformed")).probe().await;
-        assert_eq!(malformed.chain, Check::Malformed);
-
-        let big_base = server(true);
-        let big = evm_probe(format!("{big_base}/big")).probe().await;
-        assert_eq!(big.signers.first().unwrap().balance, None);
-    }
-
-    #[tokio::test]
-    async fn evm_probe_detects_chain_mismatch() {
-        let base = server(false);
-        let probe = EvmProbe::new(
-            "eip155:1".parse().unwrap(),
-            vec![secret(format!("{base}/ok"))],
-            1,
-            Vec::new(),
-            0,
-            Duration::from_secs(2),
+    async fn evm_wrong_chain_on_one_endpoint_is_mismatch() {
+        let base = server();
+        let status = evm_probe(
+            &[format!("{base}/ok"), format!("{base}/wrong")],
+            Duration::from_secs(1),
         )
-        .unwrap();
-        assert_eq!(probe.probe().await.chain, Check::Mismatch);
+        .probe()
+        .await;
+        assert_eq!(status.endpoints, vec![Check::Ok, Check::Mismatch]);
+        assert_eq!(status.chain(), Check::Mismatch);
     }
 
     #[tokio::test]
-    async fn every_evm_endpoint_must_prove_the_same_chain() {
-        let base = server(false);
-        let probe = EvmProbe::new(
-            "eip155:31337".parse().unwrap(),
-            vec![
-                secret(format!("{base}/ok")),
-                secret("http://127.0.0.1:1".to_owned()),
-            ],
-            31_337,
-            Vec::new(),
-            0,
+    async fn evm_one_refused_endpoint_does_not_mask_a_proven_endpoint() {
+        let base = server();
+        let status = evm_probe(
+            &["http://127.0.0.1:1".to_owned(), format!("{base}/ok")],
             Duration::from_millis(200),
         )
-        .unwrap();
-        assert_eq!(probe.probe().await.chain, Check::Unreachable);
+        .probe()
+        .await;
+        assert_eq!(status.endpoints, vec![Check::Unreachable, Check::Ok]);
+        assert_eq!(status.chain(), Check::Ok);
+    }
 
-        let mismatching = EvmProbe::new(
-            "eip155:31337".parse().unwrap(),
-            vec![secret(format!("{base}/ok")), secret(format!("{base}/ok"))],
-            1,
-            Vec::new(),
-            0,
-            Duration::from_secs(2),
-        )
-        .unwrap();
-        assert_eq!(mismatching.probe().await.chain, Check::Mismatch);
+    #[tokio::test]
+    async fn evm_hanging_endpoint_times_out() {
+        let base = server();
+        let status = evm_probe(&[format!("{base}/hang")], Duration::from_millis(100))
+            .probe()
+            .await;
+        assert_eq!(status.endpoints, vec![Check::Timeout]);
+        assert_eq!(status.chain(), Check::Timeout);
     }
 
     #[tokio::test]
     async fn svm_probe_parses_genesis_and_balance() {
-        let base = server(false);
-        let probe = SvmProbe::new(
-            "solana:11111111111111111111111111111111".parse().unwrap(),
-            secret(format!("{base}/ok")),
-            vec!["11111111111111111111111111111111".to_owned()],
-            1,
-            Duration::from_secs(2),
-        )
-        .unwrap();
-        let status = probe.probe().await;
-        assert_eq!(status.chain, Check::Ok);
+        let base = server();
+        let status = svm_probe(&[format!("{base}/ok")], Duration::from_secs(1))
+            .probe()
+            .await;
+        assert_eq!(status.chain(), Check::Ok);
         assert_eq!(status.signers.first().unwrap().balance, Some(100_000_000));
+    }
+
+    #[tokio::test]
+    async fn svm_wrong_genesis_is_mismatch() {
+        let base = server();
+        let status = svm_probe(&[format!("{base}/wrong")], Duration::from_secs(1))
+            .probe()
+            .await;
+        assert_eq!(status.endpoints, vec![Check::Mismatch]);
+        assert_eq!(status.chain(), Check::Mismatch);
     }
 }

@@ -117,7 +117,8 @@ mod tests {
         write_secret(&secrets.join("svm-hot.key"), &svm_key());
         write_secret(&secrets.join("base-rpc-1"), "http://127.0.0.1:8545");
         write_secret(&secrets.join("base-rpc-2"), "http://127.0.0.1:8546");
-        write_secret(&secrets.join("solana-rpc"), "http://127.0.0.1:8899");
+        write_secret(&secrets.join("solana-rpc-1"), "http://127.0.0.1:8899");
+        write_secret(&secrets.join("solana-rpc-2"), "http://127.0.0.1:8900");
 
         let output = run_check(&config, &[]);
         assert_success(&output, &[evm_address(), svm_address()]);
