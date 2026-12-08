@@ -46,6 +46,16 @@ mod tests {
 
     static EVM_LOCK: Mutex<()> = Mutex::const_new(());
 
+    fn prometheus_sample_value(metrics: &str, sample: &str) -> Option<f64> {
+        metrics.lines().find_map(|line| {
+            let (name, value) = line.split_once(' ')?;
+            if name != sample {
+                return None;
+            }
+            value.parse().ok()
+        })
+    }
+
     struct Seller {
         task: tokio::task::JoinHandle<()>,
     }
@@ -1155,9 +1165,10 @@ mod tests {
             "{metrics}"
         );
         let mut metrics = metrics;
-        let mut ledger_metrics_ready = metrics
-            .contains("facilitator_ledger_records{state=\"settled\"}")
-            && metrics.contains("facilitator_ledger_oldest_pending_seconds");
+        let mut ledger_metrics_ready =
+            prometheus_sample_value(&metrics, "facilitator_ledger_records{state=\"settled\"}")
+                .is_some_and(|value| value >= 1.0)
+                && metrics.contains("facilitator_ledger_oldest_pending_seconds");
         for _ in 0..24 {
             if ledger_metrics_ready {
                 break;
@@ -1166,9 +1177,10 @@ mod tests {
             let (_, refreshed) =
                 crate::process::get_text(&format!("{}/metrics", facilitator.metrics_url)).await;
             metrics = refreshed;
-            ledger_metrics_ready = metrics
-                .contains("facilitator_ledger_records{state=\"settled\"}")
-                && metrics.contains("facilitator_ledger_oldest_pending_seconds");
+            ledger_metrics_ready =
+                prometheus_sample_value(&metrics, "facilitator_ledger_records{state=\"settled\"}")
+                    .is_some_and(|value| value >= 1.0)
+                    && metrics.contains("facilitator_ledger_oldest_pending_seconds");
         }
         assert!(ledger_metrics_ready, "ledger metrics missing\n{metrics}");
         let bytes = metrics.as_bytes();
