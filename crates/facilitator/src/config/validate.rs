@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-const SVM_MAX_RETRY_BACKOFF: Duration = Duration::from_millis(747);
-
 use super::{Config, ConfigError, Family, Ledger, Mode, NetworkConfig};
+use crate::rpc::{
+    EVM_RPC_RETRIES, SVM_RPC_READ_RETRIES, evm_max_retry_backoff, svm_max_retry_backoff,
+};
 
 /// Validates every cross-field rule of the configuration schema.
 ///
@@ -138,11 +139,14 @@ fn validate_signer_use(config: &Config) -> Result<(), ConfigError> {
 
 fn rpc_call_budget(network: &NetworkConfig) -> Option<Duration> {
     let per_identity_read = network.rpc_timeout.checked_mul(2)?;
-    let read = per_identity_read.checked_mul(3)?;
-    let backoff = match &network.family {
-        Family::Evm(_) => Duration::from_millis(300),
-        Family::Svm(_) => SVM_MAX_RETRY_BACKOFF,
+    let (retries, backoff) = match &network.family {
+        Family::Evm(_) => (
+            u32::try_from(EVM_RPC_RETRIES).ok()?,
+            evm_max_retry_backoff()?,
+        ),
+        Family::Svm(_) => (u32::from(SVM_RPC_READ_RETRIES), svm_max_retry_backoff()?),
     };
+    let read = per_identity_read.checked_mul(retries.checked_add(1)?)?;
     let read = read.checked_add(backoff)?;
     let endpoints = u32::try_from(network.rpc.len()).ok()?;
     let sends = network.rpc_timeout.checked_mul(2)?.checked_mul(endpoints)?;

@@ -15,7 +15,7 @@ use r402::svm::signer::{LocalSigner, Signer as _};
 use crate::chain::{EvmNetworkProbe, SvmNetworkProbe};
 use crate::config::{Config, Family, Ledger};
 use crate::ready::NetworkProbe;
-use crate::rpc::NetworkRpc;
+use crate::rpc::{NetworkRpc, evm_rpc_config, svm_rpc_config};
 use crate::signer::{Signer, Signers};
 
 /// Everything constructed below the HTTP layer.
@@ -126,25 +126,6 @@ pub fn spawn_sweep(ledger: Arc<SqliteLedger>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn evm_rpc_config(timeout: Duration) -> r402::evm::rpc::RpcConfig {
-    r402::evm::rpc::RpcConfig {
-        timeout,
-        retries: 2,
-        backoff_initial: Duration::from_millis(100),
-        backoff_max: Duration::from_secs(1),
-        sleeper: Arc::new(TokioRuntime),
-        entropy: Arc::new(r402::evm::entropy::OsEntropy),
-    }
-}
-
-const fn svm_rpc_config(timeout: Duration) -> r402::svm::rpc::RpcConfig {
-    r402::svm::rpc::RpcConfig {
-        timeout,
-        read_retries: 2,
-        max_response_bytes: 1024 * 1024,
-    }
-}
-
 /// Builds the ledger, mechanisms, engine and probes without performing network I/O.
 ///
 /// # Errors
@@ -203,18 +184,12 @@ pub fn build(
                 probes.push(Arc::new(built.probe));
                 built.mechanism
             }
-            (
-                Family::Svm(svm),
-                NetworkRpc::Svm {
-                    endpoints, client, ..
-                },
-            ) => {
+            (Family::Svm(svm), NetworkRpc::Svm { endpoints, .. }) => {
                 let built = build_svm(
                     index,
                     network,
                     svm,
                     endpoints,
-                    client,
                     signers,
                     Arc::<SystemClock>::clone(&clock),
                     sponsorship.clone(),
@@ -296,14 +271,6 @@ fn build_evm(
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
-    let probe_main: Arc<dyn r402::evm::provider::Provider> = Arc::new(
-        r402::evm::rpc::RpcProvider::new(
-            &network.id,
-            parsed.clone(),
-            evm_rpc_config(network.rpc_timeout),
-        )
-        .map_err(|_| WiringError::RpcShape { index })?,
-    );
     let mut probe_providers = Vec::with_capacity(parsed.len());
     for endpoint in parsed {
         probe_providers.push(
@@ -370,7 +337,7 @@ fn build_evm(
     let probe = EvmNetworkProbe::new(
         network.id.clone(),
         probe_providers,
-        probe_main,
+        provider,
         signer_addresses,
         evm.min_native_balance,
     );
@@ -399,7 +366,6 @@ fn build_svm(
     network: &crate::config::NetworkConfig,
     svm: &crate::config::SvmConfig,
     endpoints: Vec<r402::svm::rpc::RpcEndpoint>,
-    client: Arc<r402::svm::rpc::RpcClient>,
     signer_map: &Signers,
     clock: Arc<dyn r402::core::time::Clock>,
     sponsorship: Option<Arc<crate::sponsor::SponsorStore>>,
@@ -416,11 +382,20 @@ fn build_svm(
         signer_addresses.push(*signer.address());
         signers.push(Arc::<LocalSigner>::clone(signer));
     }
+    let client = Arc::new(
+        r402::svm::rpc::RpcClient::new(
+            &network.id,
+            endpoints.clone(),
+            svm_rpc_config(network.rpc_timeout),
+        )
+        .map_err(|_| WiringError::RpcShape { index })?,
+    );
     let submitter = Arc::new(r402::svm::rpc::RpcSubmitter::new(
         Arc::<r402::svm::rpc::RpcClient>::clone(&client),
         signers,
     ));
-    let provider: Arc<dyn r402::svm::provider::Provider> = client;
+    let provider: Arc<dyn r402::svm::provider::Provider> =
+        Arc::<r402::svm::rpc::RpcClient>::clone(&client);
     let mut mechanism = r402::svm::facilitator::ExactSvmFacilitator::new(
         network.id.clone(),
         provider,
@@ -445,17 +420,6 @@ fn build_svm(
             .sponsor_budget(store)
             .sponsor_observer(Arc::new(crate::metrics::SponsorMetrics));
     }
-    let probe_main = Arc::new(
-        r402::svm::rpc::RpcClient::new(
-            &network.id,
-            endpoints.clone(),
-            svm_rpc_config(network.rpc_timeout),
-        )
-        .map_err(|_| WiringError::Probe {
-            index,
-            network: network.id.to_string(),
-        })?,
-    );
     let mut probe_clients = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
         probe_clients.push(
@@ -473,7 +437,7 @@ fn build_svm(
     let probe = SvmNetworkProbe::new(
         network.id.clone(),
         probe_clients,
-        probe_main,
+        client,
         signer_addresses,
         u128::from(svm.min_native_balance),
     );
