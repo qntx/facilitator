@@ -424,8 +424,16 @@ impl SvmPayments {
             reqwest::header::AUTHORIZATION,
             reqwest::header::HeaderValue::from_static("Bearer process-main-token"),
         );
+        // Cloudflare refuses client requests that carry CF-Connecting-IP, so
+        // only the local Workers edition receives it; the others take the
+        // forwarded address.
+        let client_header = if std::env::var("FACILITATOR_EDITION").as_deref() == Ok("worker") {
+            "cf-connecting-ip"
+        } else {
+            "x-forwarded-for"
+        };
         headers.insert(
-            "cf-connecting-ip",
+            client_header,
             reqwest::header::HeaderValue::from_str(client_ip).unwrap(),
         );
         let http = reqwest::Client::builder()
