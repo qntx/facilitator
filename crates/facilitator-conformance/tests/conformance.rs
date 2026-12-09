@@ -596,8 +596,21 @@ async fn start_second() -> (ChildKill, String) {
     (child, url)
 }
 
-async fn wait_api(client: &reqwest::Client) {
-    for _ in 0..240 {
+fn log_tail(path: &Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let lines = text.lines().collect::<Vec<_>>();
+            let start = lines.len().saturating_sub(120);
+            lines[start..].join("\n")
+        }
+        Err(error) => format!("<unable to read {}: {error}>", path.display()),
+    }
+}
+
+async fn wait_api(client: &reqwest::Client, mut process: Option<&mut EditionProcess>) {
+    let timeout = if edition() == "worker" { 180 } else { 24 };
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
+    loop {
         if client
             .get(format!("{}/healthz", api_base()))
             .send()
@@ -606,9 +619,23 @@ async fn wait_api(client: &reqwest::Client) {
         {
             return;
         }
+        if let Some(edition_process) = process.as_mut()
+            && let Some(status) = edition_process.child.try_wait().ok().flatten()
+        {
+            panic!(
+                "edition exited with {status} before becoming ready\nlog tail:\n{}",
+                log_tail(&edition_process.log)
+            );
+        }
+        if std::time::Instant::now() >= deadline {
+            let tail = process.as_ref().map_or_else(
+                || "<no local edition process>".to_owned(),
+                |edition_process| log_tail(&edition_process.log),
+            );
+            panic!("edition did not become ready within {timeout}s\nlog tail:\n{tail}");
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("edition did not become ready")
 }
 
 fn ip_header(request: reqwest::RequestBuilder, ip: &str) -> reqwest::RequestBuilder {
@@ -766,7 +793,7 @@ SVM_RPC_URL_2={}
         .no_proxy()
         .build()
         .unwrap();
-    wait_api(&client).await;
+    wait_api(&client, proc.as_mut()).await;
 
     let mut table = Vec::new();
     let mut ip = 10_u8;
@@ -1289,7 +1316,7 @@ SVM_RPC_URL_2={}
         } else {
             spawn_native(&root, &out, &chain, &svm_chain, &rpc2)
         });
-        wait_api(&client).await;
+        wait_api(&client, proc.as_mut()).await;
         let third = svm_payments.request_for(&merchants[2].0, true).await;
         let third_response = settle_svm(&client, &third, &next_ip(), "sponsor-third").await;
         third_refused = third_response.get("success").and_then(Value::as_bool) == Some(false)
@@ -1392,7 +1419,7 @@ SVM_RPC_URL_2={}
         } else {
             spawn_native(&root, &out, &chain, &svm_chain, &rpc2)
         });
-        wait_api(&client).await;
+        wait_api(&client, restarted.as_mut()).await;
         if edition == "worker" {
             let _ = get_json(&client, "/readyz", None, &next_ip()).await;
             let mut pending_metric = false;
