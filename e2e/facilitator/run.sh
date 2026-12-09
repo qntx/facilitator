@@ -29,14 +29,14 @@ cat > "$work/facilitator.toml" <<TOML
 [server]
 listen = "127.0.0.1:$PORT"
 metrics_listen = "127.0.0.1:18651"
-request_timeout = "2s"
+request_timeout = "4s"
 
 [settle]
-timeout = "1500ms"
+timeout = "3500ms"
 backoff_initial = "50ms"
 backoff_max = "250ms"
 max_in_flight = 256
-shutdown_grace = "1200ms"
+shutdown_grace = "3600ms"
 
 [ledger]
 backend = "sqlite"
@@ -72,7 +72,7 @@ id = "$EVM_NETWORK"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_file = "evm-rpc-url" }]
-rpc_timeout = "50ms"
+rpc_timeout = "400ms"
 
 [network.evm]
 confirmations = 1
@@ -87,7 +87,7 @@ id = "$SVM_NETWORK"
 schemes = ["exact"]
 signers = ["svm-hot"]
 rpc = [{ url_file = "svm-rpc-url" }]
-rpc_timeout = "50ms"
+rpc_timeout = "400ms"
 
 [network.svm]
 commitment = "confirmed"
@@ -96,7 +96,8 @@ min_native_balance = 1
 TOML
 
 cd "$work"
-"$FACILITATOR_BIN" serve --config "$work/facilitator.toml" > facilitator.log 2>&1 &
+"$FACILITATOR_BIN" check --config "$work/facilitator.toml" > facilitator.log 2>&1
+"$FACILITATOR_BIN" serve --config "$work/facilitator.toml" >> facilitator.log 2>&1 &
 child=$!
 # shellcheck disable=SC2329 # invoked through the TERM/INT traps
 shutdown() {

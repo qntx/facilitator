@@ -66,6 +66,8 @@ Optional environment variables:
   `typescript,go,python`, default `typescript,go`
 - `FACILITATOR_SOLANA_TEST_VALIDATOR`: path to `solana-test-validator`, default
   `/tmp/agave/solana-release/bin/solana-test-validator`
+- `FACILITATOR_E2E_PARALLEL`: set to `1` to pass the upstream harness's
+  `--parallel` flag. Local matrix runs are sequential by default.
 
 Go and Python build caches are inside the cache directory (`go-build`,
 `go-mod`, `uv`, `uv-tools`, `uv-python`, and `bin`) so they can be measured
@@ -90,9 +92,15 @@ directory; they never appear as command-line arguments or literal config
 secrets.
 
 The product has no `/close` endpoint. When the harness's close request fails it
-sends SIGTERM. `run.sh` forwards that signal to the product and exits with the
-product's status. The generated RPC timeouts and `settle.shutdown_grace` keep
-the product's drain well below the harness's five-second forced-stop window.
+sends SIGTERM, then SIGKILL five seconds later if the component has not exited.
+`run.sh` forwards SIGTERM to the product and exits with the product's status.
+The harness stops components between scenarios, so the product is normally idle
+and exits at once. If a settlement were in flight, the forced kill would be a
+crash the product ledger is built to survive. The generated 400 ms RPC timeout
+makes the worst SVM RPC budget about 3.2 seconds; `settle.timeout` is 3.5
+seconds, and `settle.shutdown_grace` is 3.6 seconds so it exceeds that RPC
+budget as the product configuration requires. `run.sh` validates each generated
+file with `facilitator check --config` before starting `serve`.
 
 ## Results
 
@@ -100,13 +108,32 @@ The harness writes `results.json` and `e2e.log`. `summary.txt` is a
 machine-readable table with one row per generated scenario:
 
 ```text
-number  client  server  route  facilitator  network  result  error
+number  client  server  route  facilitator  network  harness_pass  verified  expected  error
 ```
 
+`harness_pass` is upstream's process-level result. `verified` additionally
+requires a returned transaction identifier and the payment response network to
+equal the local chain's CAIP-2 network for the scenario family. The `expected`
+column carries the reason from `expected-failures.tsv` when a row matches that
+scenario, and is empty otherwise.
+
+`expected-failures.tsv` has the columns `route_regex`, `client_regex`,
+`server_regex`, `class`, and `reason`; `class` is `local-chain`, `upstream`,
+or `environment`. Regexes are full matches against the route, client, and
+server names. The file starts with no expectation rows. A matched failure is
+an expected failure; a matched pass is an unexpected pass and fails the run.
+The driver exits zero only when every unmatched scenario is verified and every
+matched scenario is not verified, regardless of upstream's own process exit
+code. `summary.txt` ends with counts of total, verified, expected-failure,
+unexpected-failure, unexpected-pass, and false-harness-pass scenarios. A false
+harness pass is an upstream pass that fails the transaction/network
+verification.
+
 A scenario failure is classified as a product defect, an r402 defect, an
-upstream harness assumption, or a local-chain limitation. Permit2 failures
-caused only by the missing canonical contracts on fresh anvil are the expected
-local-chain limitation described above.
+upstream harness assumption, or a local-chain limitation before it is added
+to the expectations file. Permit2 failures caused only by the missing
+canonical contracts on fresh anvil are the expected local-chain limitation
+described above.
 
 Current local results are recorded in the PR description rather than duplicated
 here; regenerate them with the command above when the harness or product

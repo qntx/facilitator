@@ -231,42 +231,133 @@ for language in "${selected[@]}"; do
 done
 
 echo "== harness matrix =="
+parallel_args=()
+if [ "${FACILITATOR_E2E_PARALLEL:-0}" = "1" ]; then
+  parallel_args=(--parallel)
+fi
 set +e
 (cd "$UPSTREAM/e2e" && corepack pnpm test --testnet --versions=2 --transport=http \
   --families=evm,svm --schemes=exact --facilitators=rust \
-  --servers="$servers" --clients="$clients" --parallel -v \
+  --servers="$servers" --clients="$clients" "${parallel_args[@]}" -v \
   --log="$LOG_DIR/e2e.log" --output-json="$LOG_DIR/results.json") \
   >"$LOG_DIR/harness.log" 2>&1
 overall=$?
 set -e
 cp "$UPSTREAM/e2e/facilitators/rust"/facilitator-*.log "$LOG_DIR"/ 2>/dev/null || true
 echo "harness exit_code=$overall" | tee "$LOG_DIR/summary.txt"
-python3 - "$LOG_DIR" <<'PY'
-import json, pathlib, sys
+python3 - "$LOG_DIR" "$EVM_NETWORK" "$SVM_NETWORK" "$ROOT/e2e/expected-failures.tsv" <<'PYSUMMARY'
+import json
+import pathlib
+import re
+import sys
+
 root = pathlib.Path(sys.argv[1])
+local_networks = {'evm': sys.argv[2], 'svm': sys.argv[3]}
+expectations_path = pathlib.Path(sys.argv[4])
+expectations = []
+if expectations_path.exists():
+    for line_number, line in enumerate(expectations_path.read_text().splitlines(), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        parts = line.split('\t', 4)
+        if parts == ['route_regex', 'client_regex', 'server_regex', 'class', 'reason']:
+            continue
+        if len(parts) != 5:
+            raise SystemExit(f'{expectations_path}:{line_number}: expected five TSV columns')
+        route_re, client_re, server_re, klass, reason = parts
+        if klass not in {'local-chain', 'upstream', 'environment'}:
+            raise SystemExit(f'{expectations_path}:{line_number}: invalid class: {klass}')
+        try:
+            compiled = tuple(re.compile(pattern) for pattern in (route_re, client_re, server_re))
+        except re.error as exc:
+            raise SystemExit(f'{expectations_path}:{line_number}: invalid regex: {exc}')
+        expectations.append((compiled, klass, reason))
+
+def clean(value):
+    return re.sub(r'\s+', ' ', str(value or '')).strip()
+
+def expectation_for(item):
+    route = str(item.get('endpoint', ''))
+    client = str(item.get('client', ''))
+    server = str(item.get('server', ''))
+    for compiled, klass, reason in expectations:
+        route_re, client_re, server_re = compiled
+        if route_re.fullmatch(route) and client_re.fullmatch(client) and server_re.fullmatch(server):
+            return klass, reason
+    return None, ''
+
 rows = []
-path = root / 'results.json'
+counts = {
+    'total': 0,
+    'verified': 0,
+    'expected-failure': 0,
+    'unexpected-failure': 0,
+    'unexpected-pass': 0,
+    'false-harness-pass': 0,
+}
+matrix_error = ''
 try:
-    data = json.loads(path.read_text())
+    data = json.loads((root / 'results.json').read_text())
+    results = data.get('results', [])
 except Exception as exc:
-    rows.append(f'matrix\tunparseable-json\t{exc}')
-else:
-    for item in data.get('results', []):
-        fields = [
-            item.get('testNumber', ''),
-            item.get('client', ''),
-            item.get('server', ''),
-            item.get('endpoint', ''),
-            item.get('facilitator', ''),
-            item.get('network', ''),
-            'pass' if item.get('passed') else 'fail',
-            item.get('error', ''),
-        ]
-        rows.append('\t'.join(str(field) for field in fields))
+    results = []
+    matrix_error = f'unparseable-json: {exc}'
+
+for item in results:
+    counts['total'] += 1
+    harness_pass = bool(item.get('passed'))
+    family = str(item.get('protocolFamily', ''))
+    expected_network = local_networks.get(family, '')
+    transaction = str(item.get('transaction') or item.get('refundTransaction') or item.get('depositTransaction') or '')
+    network = str(item.get('network') or '')
+    verified = harness_pass and bool(transaction) and network == expected_network
+    klass, reason = expectation_for(item)
+    matched = klass is not None
+    if verified:
+        counts['verified'] += 1
+    if harness_pass and not verified:
+        counts['false-harness-pass'] += 1
+    if matched and verified:
+        counts['unexpected-pass'] += 1
+    elif matched:
+        counts['expected-failure'] += 1
+    elif not verified:
+        counts['unexpected-failure'] += 1
+    fields = [
+        item.get('testNumber', ''),
+        item.get('client', ''),
+        item.get('server', ''),
+        item.get('endpoint', ''),
+        item.get('facilitator', ''),
+        network,
+        'true' if harness_pass else 'false',
+        'true' if verified else 'false',
+        reason if matched else '',
+        clean(item.get('error', '')),
+    ]
+    rows.append('\t'.join(str(field) for field in fields))
+
+if counts['total'] == 0 and not matrix_error:
+    matrix_error = 'results.json contained no scenarios'
+
 with (root / 'summary.txt').open('a') as out:
     out.write('\n== scenarios ==\n')
-    out.write('number\tclient\tserver\troute\tfacilitator\tnetwork\tresult\terror\n')
+    out.write('number\tclient\tserver\troute\tfacilitator\tnetwork\tharness_pass\tverified\texpected\terror\n')
     for row in rows:
         out.write(row + '\n')
-PY
-exit "$overall"
+    out.write('\n== counts ==\n')
+    if matrix_error:
+        out.write(f'matrix_error={matrix_error}\n')
+    for key in ('total', 'verified', 'expected-failure', 'unexpected-failure', 'unexpected-pass', 'false-harness-pass'):
+        out.write(f'{key}={counts[key]}\n')
+
+verdict_ok = (
+    not matrix_error
+    and counts['total'] > 0
+    and counts['unexpected-failure'] == 0
+    and counts['unexpected-pass'] == 0
+)
+with (root / 'summary.txt').open('a') as out:
+    out.write('driver_verdict=' + ('pass' if verdict_ok else 'fail') + '\n')
+sys.exit(0 if verdict_ok else 1)
+PYSUMMARY
