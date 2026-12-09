@@ -38,6 +38,9 @@ also fixes any new lints.
   is no `enabled` flag.
 - C6 requires `shutdown_grace` to exceed the largest RPC call budget rather
   than merely reaching `settle.timeout`.
+- Secret files below systemd's `$CREDENTIALS_DIRECTORY` may carry the
+  group-read bit: `LoadCredential` exposes them as 0440 and grants access
+  by ACL. Every other secret file must have no group or other bits.
 - `auth.key[*].sha256` is exempt from the 64-hex literal-secret rule because
   it is a digest of the bearer token, not the token.
 - `/supported` requires authentication but has no scope check and is not

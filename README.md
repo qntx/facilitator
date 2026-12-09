@@ -34,6 +34,13 @@ secret-source rules and exact validation errors are documented in the
 crate documentation (`cargo doc -p facilitator`) and enforced by
 `facilitator check`.
 
+## Deploy
+
+`deploy/` contains the pinned distroless container build, a hardened Docker
+Compose/Caddy example and a hardened systemd unit. The operational runbook —
+first-run checks, probes, rotation, upgrades, backup/restore and alerting — is
+[docs/operations.md](docs/operations.md).
+
 ## Quick links
 
 - [AGENTS.md](AGENTS.md) — binding principles, the local gate, invariants

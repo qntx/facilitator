@@ -1,0 +1,7 @@
+{$FACILITATOR_DOMAIN} {
+	{$FACILITATOR_TLS_DIRECTIVE}
+	reverse_proxy facilitator:8402 {
+		health_uri /readyz
+		health_interval {$FACILITATOR_HEALTH_INTERVAL:5s}
+	}
+}

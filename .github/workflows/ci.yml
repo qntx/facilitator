@@ -153,9 +153,105 @@ jobs:
           FACILITATOR_SOLANA_TEST_VALIDATOR: /tmp/agave/solana-release/bin/solana-test-validator
         run: cargo test -p facilitator --all-features --test process_svm -- --nocapture
 
+  container:
+    name: deployment container and systemd tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: container
+      - name: Build the deployment image
+        run: |
+          epoch=$(git log -1 --format=%ct)
+          created=$(date -u -d "@${epoch}" +%Y-%m-%dT%H:%M:%SZ)
+          docker buildx build --load -f deploy/Dockerfile -t facilitator:ci --build-arg SOURCE_DATE_EPOCH="$epoch" --build-arg IMAGE_CREATED="$created" --build-arg IMAGE_REVISION="$GITHUB_SHA" --build-arg IMAGE_VERSION=ci .
+      - name: Run the container process tests
+        env:
+          FACILITATOR_REQUIRE_CHAINS: "1"
+          FACILITATOR_CONTAINER_IMAGE: facilitator:ci
+        run: cargo test -p facilitator --all-features --test container -- --nocapture
+      - name: Verify and run the systemd unit
+        run: |
+          set -euxo pipefail
+          cid=$(docker create facilitator:ci)
+          docker cp "$cid:/usr/local/bin/facilitator" /tmp/facilitator
+          docker rm "$cid"
+          sudo install -m 0755 /tmp/facilitator /usr/local/bin/facilitator
+          sudo install -m 0644 deploy/facilitator.service /etc/systemd/system/facilitator.service
+          sudo install -d -m 0700 /etc/facilitator/credentials
+          printf '%s' 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80' | sudo tee /etc/facilitator/credentials/evm-signer.key >/dev/null
+          printf '%s' 'http://127.0.0.1:18656' | sudo tee /etc/facilitator/credentials/evm-rpc-url >/dev/null
+          sudo chmod 0400 /etc/facilitator/credentials/evm-signer.key /etc/facilitator/credentials/evm-rpc-url
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          text = Path('deploy/facilitator.toml').read_text()
+          text = text.replace('/run/secrets/evm-signer.key', '/run/credentials/facilitator.service/evm-signer.key')
+          text = text.replace('/run/secrets/evm-rpc-url', '/run/credentials/facilitator.service/evm-rpc-url')
+          Path('/tmp/facilitator-systemd.toml').write_text(text)
+          PYCONFIG
+          sudo install -m 0644 /tmp/facilitator-systemd.toml /etc/facilitator/facilitator.toml
+          anvil --host 127.0.0.1 --port 18656 --chain-id 31337 --silent >/tmp/facilitator-anvil.log 2>&1 &
+          echo $! >/tmp/facilitator-anvil.pid
+          trap 'sudo systemctl stop facilitator 2>/dev/null || true; kill $(cat /tmp/facilitator-anvil.pid) 2>/dev/null || true' EXIT
+          for _ in $(seq 1 100); do
+            if curl -fsS -X POST -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:18656 >/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          sudo systemctl daemon-reload
+          sudo systemd-analyze verify /etc/systemd/system/facilitator.service
+          if systemd-analyze security --help 2>&1 | grep -q -- '--offline'; then
+            systemd-analyze security --offline=yes /etc/systemd/system/facilitator.service
+          else
+            systemd-analyze security facilitator.service
+          fi
+          print_systemd_diagnostics() {
+            sudo systemctl status facilitator --no-pager -l || true
+            sudo journalctl -u facilitator --no-pager -o cat -n 200 || true
+          }
+          sudo systemctl start facilitator
+          healthy=false
+          for _ in $(seq 1 100); do
+            if curl -fsS http://127.0.0.1:8402/healthz >/dev/null; then
+              healthy=true
+              break
+            fi
+            if systemctl is-failed --quiet facilitator; then
+              echo "facilitator entered the systemd failed state before becoming healthy"
+              break
+            fi
+            sleep 0.1
+          done
+          if [ "$healthy" != true ]; then
+            print_systemd_diagnostics
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:8402/healthz
+          if ! sudo systemctl stop facilitator; then
+            print_systemd_diagnostics
+            exit 1
+          fi
+          status=$(systemctl show -p ExecMainStatus --value facilitator)
+          echo "systemd ExecMainStatus=$status"
+          if [ "$status" != 0 ]; then
+            print_systemd_diagnostics
+            exit 1
+          fi
+
   gate:
     if: always()
-    needs: [taplo, ci, toolchain, nightly-lint, checks, evm-chain, svm-chain]
+    needs: [taplo, ci, toolchain, nightly-lint, checks, evm-chain, svm-chain, container]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

@@ -41,6 +41,11 @@ pub const EVM_SELLER_PORT: u16 = 18_653;
 pub const EVM_SECOND_ANVIL_PORT: u16 = 18_654;
 pub const EVM_DELAYED_RPC_PORT: u16 = 18_655;
 
+pub const CONTAINER_ANVIL_PORT: u16 = 18_656;
+pub const CONTAINER_CADDY_HTTP_PORT: u16 = 18_657;
+pub const CONTAINER_CADDY_HTTPS_PORT: u16 = 18_658;
+pub const CONTAINER_METRICS_PORT: u16 = 18_659;
+
 pub const SVM_API_PORT: u16 = 18_660;
 pub const SVM_METRICS_PORT: u16 = 18_661;
 pub const SVM_FAILOVER_FORWARDER_PORT: u16 = 18_663;
@@ -69,6 +74,10 @@ const _: () = {
     not_validator_port(EVM_SELLER_PORT);
     not_validator_port(EVM_SECOND_ANVIL_PORT);
     not_validator_port(EVM_DELAYED_RPC_PORT);
+    not_validator_port(CONTAINER_ANVIL_PORT);
+    not_validator_port(CONTAINER_CADDY_HTTP_PORT);
+    not_validator_port(CONTAINER_CADDY_HTTPS_PORT);
+    not_validator_port(CONTAINER_METRICS_PORT);
     not_validator_port(SVM_API_PORT);
     not_validator_port(SVM_METRICS_PORT);
     not_validator_port(svm::SELLER_PORT);

@@ -1,0 +1,13 @@
+services:
+  facilitator:
+    volumes:
+      - ./facilitator.test.toml:/etc/facilitator/facilitator.toml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  caddy:
+    environment:
+      FACILITATOR_DOMAIN: facilitator.test
+      FACILITATOR_TLS_DIRECTIVE: tls internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

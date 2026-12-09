@@ -1,0 +1,133 @@
+name: Release
+
+# Tag releases are keyless: they use GITHUB_TOKEN, OIDC attestations and
+# Fulcio-issued cosign certificates, not repository secrets. Before relying on
+# this workflow the owner must configure GHCR package visibility/repository
+# permissions, protection for v* tags, and optionally the protection rules of
+# the GitHub environment named `release` used below.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: publish container image
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: metadata
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/qntx/facilitator
+          tags: |
+            type=ref,event=tag
+      - name: Derive reproducible timestamp metadata
+        id: stamp
+        run: |
+          epoch=$(git log -1 --format=%ct)
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+          echo "created=$(date -u -d "@${epoch}" +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          provenance: mode=max
+          sbom: false
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.stamp.outputs.epoch }}
+            IMAGE_CREATED=${{ steps.stamp.outputs.created }}
+            IMAGE_REVISION=${{ github.sha }}
+            IMAGE_VERSION=${{ github.ref_name }}
+      - name: Record pushed image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "digest=$DIGEST"
+      - id: sbom
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ghcr.io/qntx/facilitator@${{ steps.build.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          format: spdx-json
+          output-file: facilitator-image.spdx.json
+          artifact-name: facilitator-image-sbom
+          upload-release-assets: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/qntx/facilitator
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ghcr.io/qntx/facilitator
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: facilitator-image.spdx.json
+          push-to-registry: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Sign the pushed image keylessly
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/qntx/facilitator@$DIGEST"
+
+  binaries:
+    name: publish Linux binary
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the x86_64 Linux binary
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-gnu -p facilitator --bin facilitator
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/facilitator dist/facilitator-x86_64-unknown-linux-gnu
+          (cd dist && sha256sum facilitator-x86_64-unknown-linux-gnu > facilitator-x86_64-unknown-linux-gnu.sha256)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Upload the release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/facilitator-x86_64-unknown-linux-gnu dist/facilitator-x86_64-unknown-linux-gnu.sha256 --generate-notes

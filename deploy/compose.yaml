@@ -1,0 +1,66 @@
+services:
+  facilitator:
+    image: ${FACILITATOR_IMAGE:-facilitator:local}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH:-0}
+        IMAGE_CREATED: ${IMAGE_CREATED:-1970-01-01T00:00:00Z}
+        IMAGE_REVISION: ${IMAGE_REVISION:-unknown}
+        IMAGE_VERSION: ${IMAGE_VERSION:-dev}
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ledger:/var/lib/facilitator
+      - ./facilitator.toml:/etc/facilitator/facilitator.toml:ro
+    secrets:
+      # Compose file secrets are bind mounts of the host files. Prepare each
+      # host file as 0400 owned by uid/gid 65532 so the product can read it.
+      - source: evm-signer-key
+        target: evm-signer.key
+      - source: evm-rpc-url
+        target: evm-rpc-url
+    # Must exceed settle.shutdown_grace + server.request_timeout (25s + 30s
+    # in deploy/facilitator.toml) so SIGKILL cannot precede a clean drain.
+    stop_grace_period: 60s
+    restart: unless-stopped
+    # Metrics are exposed to the host loopback only. The x402 API has no
+    # published port; only Caddy may reach it on the compose network.
+    ports:
+      - "127.0.0.1:${FACILITATOR_METRICS_PORT:-9402}:9402"
+
+  caddy:
+    image: docker.io/library/caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    environment:
+      FACILITATOR_DOMAIN: ${FACILITATOR_DOMAIN:-facilitator.example.com}
+      FACILITATOR_TLS_DIRECTIVE: ${FACILITATOR_TLS_DIRECTIVE:-}
+      FACILITATOR_HEALTH_INTERVAL: ${FACILITATOR_HEALTH_INTERVAL:-5s}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    depends_on: [facilitator]
+    restart: unless-stopped
+
+volumes:
+  ledger:
+  caddy-data:
+  caddy-config:
+
+secrets:
+  evm-signer-key:
+    file: ./secrets/evm-signer.key
+  evm-rpc-url:
+    file: ./secrets/evm-rpc-url
