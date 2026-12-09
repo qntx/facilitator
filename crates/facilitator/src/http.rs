@@ -167,7 +167,6 @@ async fn peer_address(
     mut request: Request,
     next: Next,
 ) -> Response {
-    request.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
     if let Some(connect) = connect {
         request
             .extensions_mut()
