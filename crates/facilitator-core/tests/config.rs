@@ -5,8 +5,8 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use facilitator::config::{Config, ConfigError, Mode, load_str};
-    use facilitator::secret::Env;
+    use facilitator_core::config::{Config, ConfigError, Mode, load_str};
+    use facilitator_core::secret::Env;
 
     const EVM_NETWORK: &str = r#"
 [[network]]

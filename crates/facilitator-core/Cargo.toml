@@ -38,5 +38,10 @@ url              = { workspace = true }
 solana-address   = { workspace = true }
 alloy-primitives = { workspace = true }
 
+[dev-dependencies]
+r402  = { workspace = true, features = ["runtime", "transport-reqwest"] }
+axum  = { workspace = true, features = ["http1", "tokio"] }
+tokio = { workspace = true }
+
 [lints]
 workspace = true

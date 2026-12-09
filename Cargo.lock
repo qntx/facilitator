@@ -1744,6 +1744,7 @@ dependencies = [
  "solana-address",
  "subtle",
  "thiserror",
+ "tokio",
  "toml",
  "tower-http",
  "tracing",
