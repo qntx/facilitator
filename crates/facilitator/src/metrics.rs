@@ -1,6 +1,6 @@
 //! Native Prometheus installation and metrics endpoint.
 
-pub use facilitator_core::metrics::*;
+use facilitator_core::metrics::{OPERATION_DURATION_SECONDS, describe, set_in_flight};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use r402::facilitator::{Facilitator, Operation};
 

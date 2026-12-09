@@ -2,9 +2,8 @@
 
 use std::path::Path;
 
-pub use facilitator_core::config::*;
-
-use crate::secret::Env;
+use facilitator_core::config::{Config, ConfigError, Mode, load_str};
+use facilitator_core::secret::Env;
 
 /// Loads and validates configuration from `path`.
 ///

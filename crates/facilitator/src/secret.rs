@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-pub use facilitator_core::secret::{Env, Secret, SecretError, SecretSource, SecretStore};
+use facilitator_core::secret::{Env, Secret, SecretError, SecretSource, SecretStore};
 
 /// The process environment.
 #[derive(Clone, Copy, Debug, Default)]

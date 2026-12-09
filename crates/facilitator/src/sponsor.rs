@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use facilitator_core::sponsor::{MAX_PAYERS_PER_DAY, SponsorStoreError};
+use facilitator_core::sponsor::{MAX_PAYERS_PER_DAY, SponsorStoreError};
 use r402::core::BoxFuture;
 use r402::core::error::Fault;
 use r402::core::network::Network;
@@ -127,29 +127,10 @@ pub struct SponsorStore {
     limits: facilitator_core::sponsor::SponsorLimits,
 }
 
-#[derive(Clone, Copy)]
-struct StoreLimits {
-    per_payer: u32,
-    payers_per_day: u32,
-}
-
-impl std::fmt::Debug for StoreLimits {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StoreLimits")
-            .field("per_payer", &self.per_payer)
-            .field("payers_per_day", &self.payers_per_day)
-            .finish()
-    }
-}
-
 impl std::fmt::Debug for SponsorStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let limits = StoreLimits {
-            per_payer: self.limits.per_payer,
-            payers_per_day: self.limits.payers_per_day,
-        };
         f.debug_struct("SponsorStore")
-            .field("limits", &limits)
+            .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
 }

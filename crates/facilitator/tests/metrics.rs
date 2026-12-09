@@ -15,7 +15,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use facilitator::metrics::{
+    use facilitator_core::metrics::{
         self as fm, ATA_SPONSORSHIPS_TOTAL, FAULTS_TOTAL, IN_FLIGHT, LEDGER_ERRORS_TOTAL,
         LEDGER_OLDEST_PENDING_SECONDS, LEDGER_RECORDS, LedgerErrorSource, MetricsObserver,
         OPERATION_DURATION_SECONDS, PROBE_FAILURES_TOTAL, ProbeKind, READY, REFUSALS_TOTAL,
@@ -230,7 +230,7 @@ mod tests {
         .unwrap();
         let reply = engine.settle(request, None).await;
         assert!(reply.body.success, "{reply:?}");
-        let response = fm::router(handle, engine)
+        let response = facilitator::metrics::router(handle, engine)
             .oneshot(
                 axum::http::Request::get("/metrics")
                     .body(axum::body::Body::empty())

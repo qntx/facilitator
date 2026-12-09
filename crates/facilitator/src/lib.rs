@@ -65,16 +65,13 @@
 //! generation and soak packaging belong to r402 or packaging outside this crate.
 #![forbid(unsafe_code)]
 
-pub mod chain;
 pub mod cli;
 pub mod config;
 pub mod http;
 pub mod lifecycle;
 pub mod metrics;
 pub mod ready;
-pub mod rpc;
 pub mod secret;
-pub mod signer;
 pub mod sponsor;
 pub mod telemetry;
 pub mod wiring;

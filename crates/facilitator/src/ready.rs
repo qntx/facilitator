@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use facilitator_core::ready::*;
+use facilitator_core::ready::{Readiness, Snapshot};
 use r402::facilitator::Facilitator;
 use tokio::sync::watch;
 
@@ -15,7 +15,7 @@ pub fn start(
     engine: Facilitator,
     first: Snapshot,
 ) -> (watch::Receiver<Arc<Snapshot>>, tokio::task::JoinHandle<()>) {
-    crate::metrics::set_ready("engine", engine.is_accepting());
+    facilitator_core::metrics::set_ready("engine", engine.is_accepting());
     let (sender, receiver) = watch::channel(Arc::new(first));
     let join = tokio::spawn(refresh_loop(readiness, engine, sender));
     (receiver, join)
@@ -29,7 +29,7 @@ async fn refresh_loop(
     loop {
         tokio::time::sleep(REFRESH_INTERVAL).await;
         let snapshot = Arc::new(readiness.snapshot().await);
-        crate::metrics::set_ready("engine", engine.is_accepting());
+        facilitator_core::metrics::set_ready("engine", engine.is_accepting());
         if sender.send(snapshot).is_err() {
             return;
         }

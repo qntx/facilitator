@@ -4,15 +4,14 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+use facilitator_core::config::{Config, Ledger};
+use facilitator_core::rpc::NetworkRpc;
+use facilitator_core::signer::Signers;
 use r402::core::settlement::SettlementLedger;
 use r402::facilitator::Observer;
 use r402::http::runtime::{SystemClock, TokioRuntime};
 use r402::ledger_sqlite::{Options, SqliteLedger};
 use r402::transport::HttpTransport;
-
-use crate::config::{Config, Ledger};
-use crate::rpc::NetworkRpc;
-use crate::signer::Signers;
 
 /// Everything constructed below the HTTP layer.
 pub struct Wired {
@@ -23,7 +22,7 @@ pub struct Wired {
     /// SQLite ledger whose sweep must be owned by the lifecycle.
     pub sqlite: Option<Arc<SqliteLedger>>,
     /// Network probes in configuration order.
-    pub probes: Vec<Arc<dyn crate::ready::NetworkProbe>>,
+    pub probes: Vec<Arc<dyn facilitator_core::ready::NetworkProbe>>,
 }
 
 impl std::fmt::Debug for Wired {
@@ -48,7 +47,7 @@ pub enum WiringError {
     #[error("sponsorship store: {source}")]
     SponsorOpen {
         /// Open error.
-        source: crate::sponsor::SponsorStoreError,
+        source: facilitator_core::sponsor::SponsorStoreError,
     },
     /// Runtime-independent wiring failed.
     #[error(transparent)]
@@ -63,7 +62,9 @@ pub fn spawn_sweep(ledger: Arc<SqliteLedger>) -> tokio::task::JoinHandle<()> {
             tokio::time::sleep(Duration::from_secs(60)).await;
             if let Err(error) = ledger.sweep(10_000).await {
                 tracing::warn!(%error, "ledger sweep failed");
-                crate::metrics::record_ledger_error(crate::metrics::LedgerErrorSource::Sweep);
+                facilitator_core::metrics::record_ledger_error(
+                    facilitator_core::metrics::LedgerErrorSource::Sweep,
+                );
             }
         }
     })

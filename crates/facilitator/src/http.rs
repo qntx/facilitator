@@ -9,14 +9,13 @@ use axum::extract::Request;
 use axum::extract::connect_info::ConnectInfo;
 use axum::middleware::Next;
 use axum::response::Response;
-pub use facilitator_core::http::{ClientLimiter, HttpKey, HttpSettings, KeyLimiter, ReadySource};
+use facilitator_core::http::{ClientLimiter, HttpSettings, KeyLimiter, ReadySource};
+use facilitator_core::ready::Snapshot;
 use governor::clock::Clock;
 use governor::{DefaultDirectRateLimiter, DefaultKeyedRateLimiter, Quota, RateLimiter};
 use r402::core::BoxFuture;
 use r402::facilitator::Facilitator;
 use tokio::sync::watch;
-
-use crate::ready::Snapshot;
 
 /// Live readiness inputs shared by the lifecycle and `/readyz`.
 #[derive(Clone, Debug)]
@@ -77,14 +76,14 @@ impl ClientLimiter for GovernorClientLimiter {
         Box::pin(async move {
             if self.clients_full() {
                 return Err(facilitator_core::http::Throttle {
-                    reason: crate::metrics::RefusalReason::ClientsFull,
+                    reason: facilitator_core::metrics::RefusalReason::ClientsFull,
                     retry_after: Some(Duration::from_secs(1)),
                 });
             }
             self.limiter.check_key(&client).map_err(|negative| {
                 let clock = governor::clock::DefaultClock::default();
                 facilitator_core::http::Throttle {
-                    reason: crate::metrics::RefusalReason::RateLimitedIp,
+                    reason: facilitator_core::metrics::RefusalReason::RateLimitedIp,
                     retry_after: Some(negative.wait_time_from(clock.now())),
                 }
             })

@@ -5,8 +5,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use facilitator::ready::{Check, NetworkProbe, NetworkStatus, SignerStatus};
-    use facilitator::ready::{
+    use facilitator_core::ready::{Check, NetworkProbe, NetworkStatus, SignerStatus};
+    use facilitator_core::ready::{
         Readiness, ReadyStatus, Snapshot, StartupError, startup_check, status,
     };
     use r402::core::ledger::MemoryLedger;
@@ -77,7 +77,7 @@ mod tests {
     fn ready_snapshot() -> Snapshot {
         Snapshot {
             ledger: true,
-            networks: vec![facilitator::ready::NetworkSnapshot {
+            networks: vec![facilitator_core::ready::NetworkSnapshot {
                 id: "eip155:1".to_owned(),
                 ready: true,
                 chain: Check::Ok,
@@ -252,7 +252,7 @@ mod tests {
     fn startup_is_fatal_on_mismatch_and_unavailable_chain_identity() {
         let mismatch = Snapshot {
             ledger: true,
-            networks: vec![facilitator::ready::NetworkSnapshot {
+            networks: vec![facilitator_core::ready::NetworkSnapshot {
                 id: "eip155:1".to_owned(),
                 ready: false,
                 chain: Check::Mismatch,
@@ -267,7 +267,7 @@ mod tests {
         for chain in [Check::Unreachable, Check::Timeout] {
             let snapshot = Snapshot {
                 ledger: true,
-                networks: vec![facilitator::ready::NetworkSnapshot {
+                networks: vec![facilitator_core::ready::NetworkSnapshot {
                     id: "eip155:1".to_owned(),
                     ready: false,
                     chain,

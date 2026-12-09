@@ -1,4 +1,3 @@
-module chain — Chain probes and startup classification.
 module cli — Command-line parsing and execution.
 struct cli::Cli — The facilitator command-line interface.
 enum cli::CliError — Why command execution failed.
@@ -25,11 +24,9 @@ function metrics::install — Installs the global Prometheus recorder.
 function metrics::router — Serves `GET /metrics` in Prometheus text format.
 module ready — Native readiness refresher wiring.
 function ready::start — Starts the five-second readiness refresher with `first` already published.
-module rpc — RPC endpoint loading.
 module secret — Native secret storage: process environment variables and permission-checked files.
 struct secret::HostSecrets — The host secret store over one environment view.
 struct secret::SystemEnv — The process environment.
-module signer — Signer loading.
 module sponsor — Native sponsorship budget store over one SQLite file.
 struct sponsor::SponsorStore — The native durable sponsorship budget store.
 method sponsor::SponsorStore::open — Opens or creates the store.
