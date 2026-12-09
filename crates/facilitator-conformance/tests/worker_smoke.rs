@@ -34,8 +34,6 @@ use serde_json::{Value, json};
 const ANVIL_PORT: u16 = 18_630;
 const WORKER_PORT: u16 = 18_631;
 const INSPECTOR_PORT: u16 = 18_632;
-const SNAPSHOT_PORT: u16 = 18_633;
-const SNAPSHOT_INSPECTOR_PORT: u16 = 18_636;
 const TOKEN: &str = "process-main-token";
 const AMOUNT: u128 = 1_000;
 const CHAIN_ID: u64 = 31_337;
@@ -280,34 +278,6 @@ fn root() -> PathBuf {
         .unwrap()
 }
 
-fn write_snapshot_probe(root: &Path) -> PathBuf {
-    let probe = root.join("snapshot-probe");
-    std::fs::create_dir_all(&probe).unwrap();
-    std::fs::write(
-        probe.join("worker.js"),
-        r#"export default {
-  async fetch(request, env) {
-    const id = env.NETWORK.idFromName("eip155:31337");
-    return env.NETWORK.get(id).fetch(request);
-  },
-};
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        probe.join("wrangler.toml"),
-        r#"name = "facilitator-snapshot-probe"
-main = "worker.js"
-compatibility_date = "2026-11-17"
-
-[durable_objects]
-bindings = [{ name = "NETWORK", class_name = "NetworkObject", script_name = "facilitator" }]
-"#,
-    )
-    .unwrap();
-    probe
-}
-
 fn write_dev_vars(worker: &Path, chain: &Chain) {
     std::fs::write(
         worker.join(".dev.vars"),
@@ -384,15 +354,31 @@ async fn post(
     path: &str,
     body: Vec<u8>,
     bearer: bool,
+    client_ip: &str,
 ) -> reqwest::Response {
     let mut request = client
         .post(format!("http://127.0.0.1:{WORKER_PORT}{path}"))
         .header("content-type", "application/json")
+        .header("cf-connecting-ip", client_ip)
         .body(body);
     if bearer {
         request = request.bearer_auth(TOKEN);
     }
     request.send().await.unwrap()
+}
+
+async fn get_authenticated(
+    client: &reqwest::Client,
+    path: &str,
+    client_ip: &str,
+) -> reqwest::Response {
+    client
+        .get(format!("http://127.0.0.1:{WORKER_PORT}{path}"))
+        .header("cf-connecting-ip", client_ip)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -409,14 +395,14 @@ async fn worker_smoke_end_to_end() {
     let build = Command::new("worker-build")
         .args(["--release", "crates/facilitator-worker"])
         .current_dir(&root)
+        .env("CARGO_PROFILE_RELEASE_STRIP", "debuginfo")
         .status()
         .unwrap();
     assert!(build.success(), "worker-build failed");
-    std::fs::copy(
-        worker.join("wrangler.toml"),
-        worker.join("wrangler-smoke.toml"),
-    )
-    .unwrap();
+    let production_config = std::fs::read_to_string(worker.join("wrangler.toml")).unwrap();
+    let smoke_config = production_config.replace("limit = 1200", "limit = 1");
+    assert_ne!(smoke_config, production_config);
+    std::fs::write(worker.join("wrangler-smoke.toml"), smoke_config).unwrap();
     write_dev_vars(&worker, &chain);
     let persist = out.join("persist");
     std::fs::create_dir_all(&persist).unwrap();
@@ -443,30 +429,6 @@ async fn worker_smoke_end_to_end() {
         .stderr(Stdio::from(wrangler_err));
     let _wrangler = spawn(&mut wrangler_command, true);
 
-    let probe = write_snapshot_probe(&out);
-    let probe_log = std::fs::File::create(out.join("wrangler-snapshot.log")).unwrap();
-    let probe_err = probe_log.try_clone().unwrap();
-    let mut probe_command = Command::new("npx");
-    probe_command
-        .args([
-            "--yes",
-            "wrangler@4.164.0",
-            "dev",
-            "--local",
-            "--port",
-            &SNAPSHOT_PORT.to_string(),
-            "--inspector-port",
-            &SNAPSHOT_INSPECTOR_PORT.to_string(),
-            "--persist-to",
-            out.join("persist-snapshot").to_str().unwrap(),
-            "--config",
-            "wrangler.toml",
-        ])
-        .current_dir(&probe)
-        .stdout(Stdio::from(probe_log))
-        .stderr(Stdio::from(probe_err));
-    let _snapshot_probe = spawn(&mut probe_command, true);
-
     let client = reqwest::Client::builder()
         .http1_only()
         .no_proxy()
@@ -482,18 +444,7 @@ async fn worker_smoke_end_to_end() {
     let health_body = health.text().await.unwrap();
     assert_eq!(health_status, 200, "{health_body}");
 
-    let internal = client
-        .get(format!(
-            "http://127.0.0.1:{WORKER_PORT}/_facilitator/snapshot"
-        ))
-        .send()
-        .await
-        .unwrap();
-    let internal_status = internal.status();
-    let internal_body = internal.text().await.unwrap();
-    assert_eq!(internal_status, 404, "{internal_body}");
-
-    let unauthorized = post(&client, "/verify", b"{}".to_vec(), false).await;
+    let unauthorized = post(&client, "/verify", b"{}".to_vec(), false, "203.0.113.11").await;
     let unauthorized_status = unauthorized.status();
     let unauthorized_body = unauthorized.text().await.unwrap();
     assert_eq!(unauthorized_status, 401, "{unauthorized_body}");
@@ -503,7 +454,7 @@ async fn worker_smoke_end_to_end() {
     let buyer_before = token_balance(&chain.url, chain.token, chain.buyer_address).await;
     let merchant_before = token_balance(&chain.url, chain.token, chain.merchant_address).await;
 
-    let verify = post(&client, "/verify", body.clone(), true).await;
+    let verify = post(&client, "/verify", body.clone(), true, "203.0.113.12").await;
     let verify_status = verify.status();
     let verify_body: Value = verify.json().await.unwrap();
     assert_eq!(verify_status, 200, "{verify_body}");
@@ -513,7 +464,7 @@ async fn worker_smoke_end_to_end() {
         "{verify_body}"
     );
 
-    let settle = post(&client, "/settle", body.clone(), true).await;
+    let settle = post(&client, "/settle", body.clone(), true, "203.0.113.13").await;
     let settle_status = settle.status();
     let settle_body: Value = settle.json().await.unwrap();
     assert_eq!(settle_status, 200, "{settle_body}");
@@ -540,7 +491,7 @@ async fn worker_smoke_end_to_end() {
         Some("0x1")
     );
 
-    let duplicate = post(&client, "/settle", body.clone(), true).await;
+    let duplicate = post(&client, "/settle", body.clone(), true, "203.0.113.14").await;
     let duplicate_status = duplicate.status();
     let duplicate_body: Value = duplicate.json().await.unwrap();
     assert_eq!(duplicate_status, 200, "{duplicate_body}");
@@ -570,60 +521,96 @@ async fn worker_smoke_end_to_end() {
         "/verify",
         vec![b' '; r402::core::limits::MAX_JSON_BYTES + 2],
         true,
+        "203.0.113.15",
     )
     .await;
     let oversized_status = oversized.status();
     let oversized_body = oversized.text().await.unwrap();
     assert_eq!(oversized_status, 413, "{oversized_body}");
 
-    let mut snapshot_status = reqwest::StatusCode::default();
-    let mut snapshot_body = Value::Null;
-    for _ in 0..200 {
-        if let Ok(response) = client
-            .get(format!(
-                "http://127.0.0.1:{SNAPSHOT_PORT}/_facilitator/snapshot"
-            ))
-            .send()
-            .await
-        {
-            snapshot_status = response.status();
-            if snapshot_status == 200 {
-                snapshot_body = response.json().await.unwrap();
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(snapshot_status, 200, "{snapshot_body}");
+    let supported = get_authenticated(&client, "/supported", "203.0.113.10").await;
+    let supported_status = supported.status();
+    let supported_body = supported.text().await.unwrap();
+    let signer_address = address(1).to_string();
+    let expected_supported = format!(
+        "{{\"kinds\":[{{\"x402Version\":2,\"scheme\":\"exact\",\"network\":\"eip155:31337\"}}],\"extensions\":[],\"signers\":{{\"eip155:*\":[\"{signer_address}\"]}}}}"
+    );
+    assert_eq!(supported_status, 200, "{supported_body}");
+    assert_eq!(supported_body, expected_supported);
+
+    let ready = client
+        .get(format!("http://127.0.0.1:{WORKER_PORT}/readyz"))
+        .send()
+        .await
+        .unwrap();
+    let ready_status = ready.status();
+    let ready_body: Value = ready.json().await.unwrap();
+    assert_eq!(ready_status, 200, "{ready_body}");
     assert_eq!(
-        snapshot_body.get("accepting").and_then(Value::as_bool),
+        ready_body.get("ready").and_then(Value::as_bool),
         Some(true),
-        "{snapshot_body}"
+        "{ready_body}"
     );
     assert_eq!(
-        snapshot_body
-            .get("snapshot")
-            .and_then(|snapshot| snapshot.get("ledger"))
-            .and_then(Value::as_bool),
+        ready_body.get("ledger").and_then(Value::as_bool),
         Some(true),
-        "{snapshot_body}"
+        "{ready_body}"
     );
     assert_eq!(
-        snapshot_body
-            .get("snapshot")
-            .and_then(|snapshot| snapshot.get("networks"))
+        ready_body
+            .get("networks")
             .and_then(Value::as_array)
             .and_then(|networks| networks.first())
             .and_then(|network| network.get("ready"))
             .and_then(Value::as_bool),
         Some(true),
-        "{snapshot_body}"
+        "{ready_body}"
     );
+
+    let metrics_route = client
+        .get(format!("http://127.0.0.1:{WORKER_PORT}/metrics"))
+        .send()
+        .await
+        .unwrap();
+    let metrics_route_status = metrics_route.status();
+    let metrics_route_body = metrics_route.text().await.unwrap();
+    assert_eq!(metrics_route_status, 404, "{metrics_route_body}");
+    assert_eq!(metrics_route_body, r#"{"error":"not_found"}"#);
+
+    let rate_first = get_authenticated(&client, "/supported", "203.0.113.20").await;
+    assert_eq!(rate_first.status(), 200);
+    let rate_limited = get_authenticated(&client, "/supported", "203.0.113.20").await;
+    let rate_limited_status = rate_limited.status();
+    let rate_limited_body = rate_limited.text().await.unwrap();
+    assert_eq!(rate_limited_status, 429, "{rate_limited_body}");
+    assert_eq!(rate_limited_body, r#"{"error":"rate_limited"}"#);
+
+    let wrangler_text = std::fs::read_to_string(out.join("wrangler.log")).unwrap();
+    let metric_events = wrangler_text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line.get("metric").is_some())
+        .collect::<Vec<_>>();
+    assert!(
+        metric_events.iter().any(|line| {
+            line.get("metric").and_then(Value::as_str) == Some("facilitator_requests_total")
+                && line.get("kind").and_then(Value::as_str) == Some("counter")
+                && line.pointer("/labels/operation").and_then(Value::as_str) == Some("verify")
+                && line.pointer("/labels/network").and_then(Value::as_str) == Some("eip155:31337")
+                && line.pointer("/labels/scheme").and_then(Value::as_str) == Some("exact")
+                && line.pointer("/labels/outcome").and_then(Value::as_str) == Some("accepted")
+        }),
+        "missing verify metric in wrangler log"
+    );
+    assert!(
+        wrangler_text.contains("env.FACILITATOR_METRICS"),
+        "Analytics Engine binding is absent from the wrangler log"
+    );
+
     drop(std::fs::remove_file(worker.join(".dev.vars")));
     drop(std::fs::remove_file(worker.join("wrangler-smoke.toml")));
 
     println!("healthz_status={health_status} body={health_body}");
-    println!("entry_snapshot_status={internal_status} body={internal_body}");
     println!("unauthorized_status={unauthorized_status} body={unauthorized_body}");
     println!("verify_status={verify_status} body={verify_body}");
     println!("settle_status={settle_status} body={settle_body}");
@@ -632,6 +619,10 @@ async fn worker_smoke_end_to_end() {
     );
     println!("duplicate_status={duplicate_status} body={duplicate_body}");
     println!("oversized_status={oversized_status} body={oversized_body}");
-    println!("snapshot_status={snapshot_status} body={snapshot_body}");
+    println!("supported_status={supported_status} body={supported_body}");
+    println!("readyz_status={ready_status} body={ready_body}");
+    println!("rate_limited_status={rate_limited_status} body={rate_limited_body}");
+    println!("metrics_route_status={metrics_route_status} body={metrics_route_body}");
+    println!("metric_events={}", metric_events.len());
     println!("worker_smoke=pass duration={:?}", started.elapsed());
 }
