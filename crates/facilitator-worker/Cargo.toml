@@ -17,10 +17,25 @@ crate-type = ["cdylib"]
 path       = "src/lib.rs"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-facilitator-core = { path = "../facilitator-core" }
-getrandom        = { workspace = true, features = ["wasm_js"] }
-getrandom02      = { workspace = true, features = ["js"] }
-getrandom03      = { workspace = true, features = ["wasm_js"] }
+getrandom            = { workspace = true, features = ["wasm_js"] }
+getrandom02          = { workspace = true, features = ["js"] }
+getrandom03          = { workspace = true, features = ["wasm_js"] }
+worker               = { workspace = true }
+wasm-bindgen         = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys               = { workspace = true }
+web-sys              = { workspace = true, features = ["AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "WorkerGlobalScope"] }
+futures-channel      = { workspace = true }
+futures-executor     = { workspace = true, optional = true }
+futures-util         = { workspace = true, optional = true }
+serde                = { workspace = true, optional = true }
+proptest             = { workspace = true, optional = true }
+r402                 = { workspace = true, features = ["facilitator", "axum", "evm-facilitator", "evm-rpc"] }
+r402-ledger-sql      = { workspace = true }
+r402-testkit         = { workspace = true, optional = true }
+
+[features]
+ledger-contract = ["dep:r402-testkit", "dep:proptest", "dep:futures-executor", "dep:futures-util", "dep:serde"]
 
 [lints]
 workspace = true
