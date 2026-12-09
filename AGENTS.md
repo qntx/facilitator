@@ -38,6 +38,19 @@ crates/facilitator-conformance/run.sh native
 crates/facilitator-conformance/run.sh worker
 ```
 
+Remote mode runs the no-process-control cases against a deployment after
+writing the generated configuration and secrets locally:
+
+```bash
+FACILITATOR_URL=<url> FACILITATOR_REMOTE_READY=<file> \
+  crates/facilitator-conformance/run.sh remote
+```
+
+`FACILITATOR_CONFORMANCE_RPC_EVM` and `FACILITATOR_CONFORMANCE_RPC_SVM`
+override only the RPC URLs written into that generated configuration;
+`FACILITATOR_CONFORMANCE_REPEAT=<n>` repeats the EVM and SVM verify/settle
+cases with fresh payments.
+
 Durable Object ledger contract suite:
 
 ```bash
