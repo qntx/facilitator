@@ -99,7 +99,9 @@ pub fn build(
         .as_ref()
         .map(|sponsorship| {
             crate::sponsor::SponsorStore::open(
-                &sponsorship.path,
+                sponsorship.path.as_ref().ok_or(WiringError::SponsorOpen {
+                    source: facilitator_core::sponsor::SponsorStoreError::Open,
+                })?,
                 sponsorship.max_per_payer_per_day,
                 Arc::clone(&clock),
             )

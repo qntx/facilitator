@@ -236,7 +236,15 @@ mod tests {
             .execute("CREATE TABLE foreign_table(value INTEGER)", [])
             .unwrap();
         drop(connection);
-        assert!(SponsorStore::open(&extended, NonZeroU32::MIN, clock).is_err());
+        assert!(SponsorStore::open(&extended, NonZeroU32::MIN, Arc::clone(&clock)).is_ok());
+
+        let missing = directory.path().join("missing.db");
+        let store = SponsorStore::open(&missing, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
+        drop(store);
+        let connection = rusqlite::Connection::open(&missing).unwrap();
+        connection.execute("DROP TABLE charges", []).unwrap();
+        drop(connection);
+        assert!(SponsorStore::open(&missing, NonZeroU32::MIN, clock).is_err());
 
         let readonly = directory.path().join("readonly.db");
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));

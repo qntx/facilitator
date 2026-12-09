@@ -187,13 +187,11 @@ async fn check(path: &std::path::Path, probe: bool, edition: Edition) -> Result<
         if let Some(sponsorship) = &config.limits.svm.ata_sponsorship {
             let clock: std::sync::Arc<dyn r402::core::time::Clock> =
                 std::sync::Arc::new(r402::http::runtime::SystemClock);
-            if crate::sponsor::SponsorStore::open(
-                &sponsorship.path,
-                sponsorship.max_per_payer_per_day,
-                clock,
-            )
-            .is_err()
-            {
+            let sponsorship_ok = sponsorship.path.as_ref().is_some_and(|path| {
+                crate::sponsor::SponsorStore::open(path, sponsorship.max_per_payer_per_day, clock)
+                    .is_ok()
+            });
+            if !sponsorship_ok {
                 output.push("sponsorship store: failed\n".to_owned());
                 print_stdout(&output.concat())?;
                 return Err(CliError::ProbeFailed);

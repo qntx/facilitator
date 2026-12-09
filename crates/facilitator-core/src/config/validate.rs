@@ -21,7 +21,7 @@ pub fn validate(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     validate_auth(config, mode)?;
     validate_cors(config)?;
     validate_limits(config)?;
-    validate_sponsorship(config)
+    validate_sponsorship(config, mode)
 }
 
 fn validate_server_and_settle(config: &Config) -> Result<(), ConfigError> {
@@ -194,7 +194,21 @@ fn validate_shutdown_grace(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+const LOCATION_HINTS: [&str; 11] = [
+    "wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me",
+];
+
 fn validate_edition(config: &Config, mode: Mode) -> Result<(), ConfigError> {
+    for (index, network) in config.network.iter().enumerate() {
+        if let Some(hint) = &network.location_hint {
+            if !LOCATION_HINTS.contains(&hint.as_str()) {
+                return Err(ConfigError::LocationHint { index });
+            }
+            if matches!(mode.edition, Edition::Native) {
+                return Err(ConfigError::LocationHintRequiresWorkers { index });
+            }
+        }
+    }
     match mode.edition {
         Edition::Native => {
             if matches!(config.ledger, Ledger::DurableObject { .. }) {
@@ -307,10 +321,19 @@ fn path_after_authority(origin: &str) -> bool {
         .is_some_and(|rest| rest.contains('/'))
 }
 
-fn validate_sponsorship(config: &Config) -> Result<(), ConfigError> {
+fn validate_sponsorship(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     let Some(sponsorship) = &config.limits.svm.ata_sponsorship else {
         return Ok(());
     };
+    match mode.edition {
+        Edition::Native if sponsorship.path.is_none() => {
+            return Err(ConfigError::SponsorshipPathRequired);
+        }
+        Edition::Workers if sponsorship.path.is_some() => {
+            return Err(ConfigError::WorkersSponsorshipPath);
+        }
+        _ => {}
+    }
     if !config
         .network
         .iter()
@@ -319,7 +342,7 @@ fn validate_sponsorship(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::SponsorshipWithoutSolana);
     }
     if let Ledger::Sqlite { path, .. } = &config.ledger
-        && path == &sponsorship.path
+        && sponsorship.path.as_ref() == Some(path)
     {
         return Err(ConfigError::SponsorshipLedgerPath);
     }

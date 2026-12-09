@@ -276,7 +276,8 @@ pub struct AtaSponsorship {
     /// Sponsored ATA creations per payer per UTC day.
     pub max_per_payer_per_day: NonZeroU32,
     /// Product-owned SQLite store path. Relative paths resolve against the configuration directory.
-    pub path: PathBuf,
+    /// Required by the native edition and refused by the Workers edition.
+    pub path: Option<PathBuf>,
 }
 
 /// CORS settings.
@@ -319,6 +320,8 @@ pub struct NetworkConfig {
     pub rpc: Vec<RpcSource>,
     /// Per-RPC-call timeout.
     pub rpc_timeout: Duration,
+    /// Optional Cloudflare Durable Object location hint.
+    pub location_hint: Option<String>,
     /// Family configuration matching the network namespace.
     pub family: Family,
 }
@@ -341,6 +344,8 @@ struct RawNetwork {
     rpc: Vec<RpcSource>,
     #[serde(deserialize_with = "duration::deserialize")]
     rpc_timeout: Duration,
+    #[serde(default)]
+    location_hint: Option<String>,
     #[serde(default)]
     evm: Option<EvmConfig>,
     #[serde(default)]
@@ -373,6 +378,7 @@ impl TryFrom<RawNetwork> for NetworkConfig {
             signers: raw.signers,
             rpc: raw.rpc,
             rpc_timeout: raw.rpc_timeout,
+            location_hint: raw.location_hint,
             family,
         })
     }
@@ -529,6 +535,24 @@ pub enum ConfigError {
     /// Workers client addresses come from CF-Connecting-IP without proxy hops.
     #[error("limits.trusted_proxy_hops must be 0 for edition workers")]
     WorkersTrustedProxyHops,
+    /// The native edition does not use Durable Object location hints.
+    #[error("network[{index}].location_hint requires edition workers")]
+    LocationHintRequiresWorkers {
+        /// Network array index.
+        index: usize,
+    },
+    /// A network location hint is not a documented Durable Object hint.
+    #[error("network[{index}].location_hint is not a documented Durable Object location hint")]
+    LocationHint {
+        /// Network array index.
+        index: usize,
+    },
+    /// Workers sponsorship state lives in the network object, not a file.
+    #[error("limits.svm.ata_sponsorship.path is not used by edition workers")]
+    WorkersSponsorshipPath,
+    /// Native sponsorship accounting requires its product-owned file path.
+    #[error("limits.svm.ata_sponsorship.path is required")]
+    SponsorshipPathRequired,
     /// Disabled authentication requires development mode or anonymous access.
     #[error("auth.required false requires --dev or auth.allow_anonymous true")]
     AuthDisabledRequiresDevOrAnonymous,
@@ -714,8 +738,10 @@ pub fn load_str(text: &str, path: &Path, env: &dyn Env, mode: Mode) -> Result<Co
     for source in config.signer.values_mut() {
         source.resolve_paths(base);
     }
-    if let Some(sponsorship) = &mut config.limits.svm.ata_sponsorship {
-        resolve_path(&mut sponsorship.path, base);
+    if let Some(sponsorship) = &mut config.limits.svm.ata_sponsorship
+        && let Some(path) = &mut sponsorship.path
+    {
+        resolve_path(path, base);
     }
     for network in &mut config.network {
         for rpc in &mut network.rpc {

@@ -583,6 +583,59 @@ capacity = 10000",
     }
 
     #[test]
+    fn sponsorship_path_rules_depend_on_edition() {
+        let signer = "\n[signer.svm-hot]\nkind = \"env\"\nvar = \"SVM_KEY\"\n";
+        let network = solana_network("\"svm-hot\"", "{ url_env = \"SVM_RPC\" }");
+        let table = "\n[limits.svm.ata_sponsorship]\nmax_per_payer_per_day = 3\n";
+        let text = format!("{BASELINE}{signer}{network}{table}");
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::SponsorshipPathRequired
+        ));
+
+        let workers = text.replace(
+            "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
+            "backend = \"durable_object\"\ncapacity = 10000",
+        );
+        let mode = Mode {
+            dev: false,
+            edition: facilitator_core::config::Edition::Workers,
+        };
+        assert!(parse_mode(&workers, mode).is_ok());
+        let with_path = format!("{workers}path = \"sponsorship.db\"\n");
+        assert!(matches!(
+            parse_mode(&with_path, mode).unwrap_err(),
+            ConfigError::WorkersSponsorshipPath
+        ));
+    }
+
+    #[test]
+    fn location_hints_are_workers_only_and_documented() {
+        let hinted = BASELINE.replace(
+            "rpc_timeout = \"2s\"",
+            "rpc_timeout = \"2s\"\nlocation_hint = \"enam\"",
+        );
+        assert!(matches!(
+            refuse(&hinted),
+            ConfigError::LocationHintRequiresWorkers { index: 0 }
+        ));
+        let workers = hinted.replace(
+            "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
+            "backend = \"durable_object\"\ncapacity = 10000",
+        );
+        let mode = Mode {
+            dev: false,
+            edition: facilitator_core::config::Edition::Workers,
+        };
+        assert!(parse_mode(&workers, mode).is_ok());
+        let invalid = workers.replace("location_hint = \"enam\"", "location_hint = \"moon\"");
+        assert!(matches!(
+            parse_mode(&invalid, mode).unwrap_err(),
+            ConfigError::LocationHint { index: 0 }
+        ));
+    }
+
+    #[test]
     fn c24_network_references_match_family_rules() {
         let max_evm = BASELINE.replace("eip155:31337", "eip155:18446744073709551615");
         accept(&max_evm);
