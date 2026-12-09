@@ -28,17 +28,10 @@ fn property(value: &JsValue, name: &str) -> Result<JsValue, StorageFault> {
     js_sys::Reflect::get(value, &JsValue::from_str(name)).map_err(|_| fault())
 }
 
-fn function(
-    value: &JsValue,
-    object: &JsValue,
-    name: &str,
-) -> Result<js_sys::Function, StorageFault> {
+fn function(object: &JsValue, name: &str) -> Result<js_sys::Function, StorageFault> {
     property(object, name)?
         .dyn_into::<js_sys::Function>()
-        .map_err(|_| {
-            let _ = value;
-            fault()
-        })
+        .map_err(|_| fault())
 }
 
 fn row_value(value: &JsValue) -> Result<Option<String>, StorageFault> {
@@ -50,7 +43,7 @@ fn row_value(value: &JsValue) -> Result<Option<String>, StorageFault> {
 
 /// The Durable Object SQL connection driving `r402-ledger-sql`.
 #[derive(Clone)]
-pub struct DurableSql {
+pub(crate) struct DurableSql {
     storage: JsValue,
     sql: worker_sys::types::SqlStorage,
 }
@@ -64,7 +57,7 @@ impl std::fmt::Debug for DurableSql {
 impl DurableSql {
     /// Creates a driver over one object's storage.
     #[must_use]
-    pub fn new(storage: &worker::durable::Storage) -> Self {
+    pub(crate) fn new(storage: &worker::durable::Storage) -> Self {
         let raw = storage.as_raw();
         let sql = raw.sql();
         Self {
@@ -104,13 +97,13 @@ impl DurableSql {
 
     fn kv_get(&self, key: &str) -> Result<JsValue, StorageFault> {
         let kv = self.kv()?;
-        let get = function(&kv, &kv, "get")?;
+        let get = function(&kv, "get")?;
         get.call1(&kv, &JsValue::from_str(key)).map_err(|_| fault())
     }
 
     fn kv_put(&self, key: &str, value: i32) -> Result<(), StorageFault> {
         let kv = self.kv()?;
-        let put = function(&kv, &kv, "put")?;
+        let put = function(&kv, "put")?;
         put.call2(
             &kv,
             &JsValue::from_str(key),
@@ -126,7 +119,7 @@ impl DurableSql {
     ///
     /// Returns the storage fault when SQL or schema-marker storage fails.
     #[cfg(feature = "ledger-contract")]
-    pub fn reset(&mut self) -> Result<(), StorageFault> {
+    pub(crate) fn reset(&mut self) -> Result<(), StorageFault> {
         self.transaction(Access::Write, |conn| {
             conn.execute("DROP TABLE IF EXISTS settlements", &[])?;
             conn.execute("DROP TABLE IF EXISTS ledger", &[])?;
@@ -137,7 +130,7 @@ impl DurableSql {
     #[cfg(feature = "ledger-contract")]
     fn kv_delete(&self, key: &str) -> Result<(), StorageFault> {
         let kv = self.kv()?;
-        let delete = function(&kv, &kv, "delete")?;
+        let delete = function(&kv, "delete")?;
         delete
             .call1(&kv, &JsValue::from_str(key))
             .map_err(|_| fault())?;
@@ -161,20 +154,7 @@ impl Connection for DurableSql {
         sql: &str,
         params: &[Value<'_>],
     ) -> Result<Vec<Vec<Option<String>>>, StorageFault> {
-        let rows = self.query_rows(sql, params)?;
-        if !sql.contains("FROM sqlite_schema") {
-            return Ok(rows);
-        }
-        // wrangler's local host keeps object names in its own user-visible
-        // table; it is host metadata, not part of the ledger schema.
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
-                !row.get(1)
-                    .and_then(Option::as_deref)
-                    .is_some_and(|name| name.starts_with("__miniflare_do_"))
-            })
-            .collect())
+        self.query_rows(sql, params)
     }
 
     fn transaction<T>(
@@ -234,7 +214,7 @@ impl Connection for DurableSql {
 }
 
 /// A `Send` wrapper for the single-threaded Durable Object SQL handle.
-pub struct SendDurableSql(pub worker::send::SendWrapper<DurableSql>);
+pub(crate) struct SendDurableSql(pub worker::send::SendWrapper<DurableSql>);
 
 impl std::fmt::Debug for SendDurableSql {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

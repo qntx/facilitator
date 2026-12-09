@@ -27,10 +27,8 @@ use getrandom02 as _;
 #[cfg(target_arch = "wasm32")]
 use getrandom03 as _;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "ledger-contract"))]
 mod imp;
 
 #[cfg(all(target_arch = "wasm32", feature = "ledger-contract"))]
-pub use imp::contract;
-#[cfg(target_arch = "wasm32")]
-pub use imp::{ledger, runtime, transport};
+pub use imp::contract::LedgerContract;

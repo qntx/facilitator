@@ -20,7 +20,7 @@ thread_local! {
 /// feature-gated contract host.
 #[cfg(feature = "ledger-contract")]
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct FetchErrorShape {
+pub(crate) struct FetchErrorShape {
     /// JavaScript error `name`.
     pub name: Option<String>,
     /// JavaScript error `message`.
@@ -50,7 +50,7 @@ fn record_error_shape(error: &JsValue) {
 
 /// Takes the fetch error shapes recorded since the last call.
 #[cfg(feature = "ledger-contract")]
-pub fn take_fetch_error_shapes() -> Vec<FetchErrorShape> {
+pub(crate) fn take_fetch_error_shapes() -> Vec<FetchErrorShape> {
     FETCH_ERROR_SHAPES.with_borrow_mut(std::mem::take)
 }
 
@@ -167,7 +167,7 @@ async fn fetch_exchange(
 
 /// A fetch-based [`HttpTransport`] for workerd.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FetchTransport;
+pub(crate) struct FetchTransport;
 
 impl HttpTransport for FetchTransport {
     fn send<'a>(

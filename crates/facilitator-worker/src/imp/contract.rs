@@ -82,7 +82,7 @@ where
 
 /// A contract ledger that turns construction or sweep failure into ledger
 /// unavailability instead of panicking inside infallible testkit factories.
-pub struct ContractLedger {
+pub(crate) struct ContractLedger {
     inner: Result<InlineLedger<SendDurableSql>, String>,
     sweep_failed: AtomicBool,
 }
@@ -127,7 +127,7 @@ impl ContractLedger {
     }
 
     /// Runs the driver's bounded expiry sweep.
-    pub fn sweep(&self, max_rows: usize) -> BoxFuture<'_, Result<usize, LedgerError>> {
+    pub(crate) fn sweep(&self, max_rows: usize) -> BoxFuture<'_, Result<usize, LedgerError>> {
         let result = match self.inner() {
             Ok(ledger) => ready(ledger.sweep(max_rows)),
             Err(error) => Err(error),
@@ -420,7 +420,11 @@ impl LedgerContract {
 ///
 /// Returns a worker error when the object binding or forwarded request fails.
 #[event(fetch)]
-pub async fn contract_entry(req: Request, env: Env, _ctx: Context) -> worker::Result<Response> {
+pub(crate) async fn contract_entry(
+    req: Request,
+    env: Env,
+    _ctx: Context,
+) -> worker::Result<Response> {
     if !req.path().starts_with("/contract/") {
         return Response::error("not found", 404);
     }
