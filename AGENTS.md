@@ -23,8 +23,8 @@ Run the full gate before pushing:
 just ci
 ```
 
-It runs, in CI order: `fmt-check`, `taplo`, `lint`, `test`, `features`,
-`doc`, `deny`, `census`, `readme`, `api-check`. The pinned nightly in
+It runs, in CI order: `fmt-check`, `taplo`, `lint`, `wasm`, `test`,
+`features`, `doc`, `deny`, `census`, `readme`, `api-check`. The pinned nightly in
 `.github/nightly-toolchain` is bumped by a maintainer pull request that
 also fixes any new lints.
 
