@@ -12,6 +12,7 @@
     clippy::tests_outside_test_module,
     clippy::excessive_nesting,
     clippy::cognitive_complexity,
+    clippy::if_not_else,
     reason = "conformance chain tests use concise panic-driven fixtures and evidence output"
 )]
 
@@ -22,6 +23,7 @@ use std::sync::Mutex;
 const API_PORT: u16 = WORKER_PORT;
 const PROXY_PORT: u16 = 18_633;
 const SECOND_PORT: u16 = 18_635;
+const SVM_FORWARD_PORT: u16 = 18_636;
 const SECOND_CHAIN: u64 = 31_338;
 const LIMITED: &str = "limited-token";
 const RATE_TOKEN: &str = "rate-token";
@@ -30,13 +32,53 @@ fn edition() -> String {
     std::env::var("FACILITATOR_EDITION").unwrap_or_else(|_| "native".to_owned())
 }
 
+fn api_base() -> String {
+    if edition() == "remote" {
+        std::env::var("FACILITATOR_URL")
+            .unwrap_or_else(|_| panic!("FACILITATOR_URL is required for remote conformance"))
+            .trim_end_matches('/')
+            .to_owned()
+    } else {
+        format!("http://127.0.0.1:{API_PORT}")
+    }
+}
+
 fn sha256_hex(text: &str) -> String {
     use sha2::Digest as _;
     hex::encode(sha2::Sha256::digest(text.as_bytes()))
 }
 
-fn native_config() -> String {
+fn svm_network_config(svm_network: &str, native: bool) -> String {
+    let signer = if native {
+        "[signer.svm-hot]\nkind = \"file\"\npath = \"keys/svm.json\"\n"
+    } else {
+        "[signer.svm-hot]\nkind = \"env\"\nvar = \"SVM_SIGNER_KEY\"\n"
+    };
+    let sponsorship = if native {
+        "\n[limits.svm.ata_sponsorship]\nmax_per_payer_per_day = 1\npath = \"sponsor/sponsor.db\"\n"
+    } else {
+        "\n[limits.svm.ata_sponsorship]\nmax_per_payer_per_day = 1\n"
+    };
     format!(
+        r#"
+{signer}
+[[network]]
+id = "{svm_network}"
+schemes = ["exact"]
+signers = ["svm-hot"]
+rpc = [{{ url_env = "SVM_RPC_URL" }}, {{ url_env = "SVM_RPC_URL_2" }}]
+rpc_timeout = "2s"
+
+[network.svm]
+commitment = "confirmed"
+max_compute_unit_price = 5000000
+min_native_balance = 1
+{sponsorship}"#
+    )
+}
+
+fn native_config(svm_network: &str) -> String {
+    let base = format!(
         r#"[server]
 listen = "127.0.0.1:18631"
 metrics_listen = "127.0.0.1:18634"
@@ -112,14 +154,43 @@ min_native_balance = "1"
         sha256_hex(TOKEN),
         sha256_hex(LIMITED),
         sha256_hex(RATE_TOKEN)
-    )
+    );
+    let base = base.replacen(
+        "networks = [\"eip155:31337\"]",
+        &format!("networks = [\"eip155:31337\", \"{svm_network}\"]"),
+        1,
+    );
+    format!("{base}{}", svm_network_config(svm_network, true))
 }
 
-fn worker_config(base: &str) -> String {
-    let mut config = base.replace("limit = 1200", "limit = 1");
-    let auth_marker = "enabled = true\n\n[limits]";
-    let auth_replacement = format!(
-        r#"enabled = true
+fn worker_embedded_config(svm_network: &str) -> String {
+    let base = format!(
+        r#"[server]
+listen = "127.0.0.1:8402"
+metrics_listen = "127.0.0.1:9402"
+request_timeout = "25s"
+
+[settle]
+timeout = "20s"
+backoff_initial = "100ms"
+backoff_max = "1s"
+max_in_flight = 256
+shutdown_grace = "25s"
+
+[ledger]
+backend = "durable_object"
+capacity = 10000
+
+[auth]
+required = true
+allow_anonymous = false
+
+[[auth.key]]
+id = "main"
+sha256 = "{}"
+networks = ["eip155:31337", "{svm_network}"]
+rate = 600
+enabled = true
 
 [[auth.key]]
 id = "limited"
@@ -135,19 +206,22 @@ networks = ["eip155:31337"]
 rate = 1
 enabled = true
 
-[limits]"#,
-        sha256_hex(LIMITED),
-        sha256_hex(RATE_TOKEN)
-    );
-    config = config.replace(auth_marker, &auth_replacement);
-    let network_marker = "min_native_balance = \"1\"\n\"\"\"";
-    let network_replacement = r#"min_native_balance = "1"
+[limits]
+ip_rate = 1
+ip_prefix_v4 = 32
+ip_prefix_v6 = 64
+max_clients = 1000
+trusted_proxy_hops = 0
+
+[signer.evm-hot]
+kind = "env"
+var = "EVM_SIGNER_KEY"
 
 [[network]]
-id = "eip155:31338"
+id = "eip155:31337"
 schemes = ["exact"]
 signers = ["evm-hot"]
-rpc = [{ url_env = "EVM_RPC_URL_2" }]
+rpc = [{{ url_env = "EVM_RPC_URL" }}]
 rpc_timeout = "2s"
 
 [network.evm]
@@ -157,11 +231,35 @@ max_fee_per_gas = "100000000000"
 max_priority_fee_per_gas = "2000000000"
 gas_cap = 2000000
 min_native_balance = "1"
-""""#;
-    config = config.replace(network_marker, network_replacement);
-    assert_ne!(config, base);
-    assert!(config.contains("eip155:31338"));
-    assert!(config.contains("id = \"rate\""));
+
+[[network]]
+id = "eip155:31338"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{{ url_env = "EVM_RPC_URL_2" }}]
+rpc_timeout = "2s"
+
+[network.evm]
+confirmations = 1
+legacy = false
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "1"
+"#,
+        sha256_hex(TOKEN),
+        sha256_hex(LIMITED),
+        sha256_hex(RATE_TOKEN),
+    );
+    format!("{base}{}", svm_network_config(svm_network, false))
+}
+
+fn worker_config(base: &str, embedded: &str) -> String {
+    let mut config = base.replace("limit = 1200", "limit = 1");
+    let marker = "FACILITATOR_CONFIG = \"\"\"";
+    let start = config.find(marker).unwrap() + marker.len();
+    let end = config[start..].find("\"\"\"").unwrap() + start;
+    config.replace_range(start..end, &format!("\n{embedded}"));
     config
 }
 
@@ -238,10 +336,59 @@ async fn start_proxy(target: String) -> Proxy {
     Proxy { task, tx }
 }
 
+struct TcpForwarder {
+    task: tokio::task::JoinHandle<()>,
+    connections: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl TcpForwarder {
+    fn stop(&self) {
+        self.task.abort();
+        for connection in self.connections.lock().unwrap().drain(..) {
+            connection.abort();
+        }
+    }
+}
+
+impl Drop for TcpForwarder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+async fn start_tcp_forwarder(target: &str) -> TcpForwarder {
+    let target = target
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_owned();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", SVM_FORWARD_PORT))
+        .await
+        .unwrap();
+    let connections = Arc::new(Mutex::new(Vec::new()));
+    let task_connections = Arc::clone(&connections);
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut inbound, _) = listener.accept().await.unwrap();
+            let target = target.clone();
+            let handle_connections = Arc::clone(&task_connections);
+            let handle = tokio::spawn(async move {
+                let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await else {
+                    return;
+                };
+                drop(tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await);
+            });
+            handle_connections.lock().unwrap().push(handle);
+        }
+    });
+    TcpForwarder { task, connections }
+}
+
 struct EditionProcess {
     child: Child,
     log: PathBuf,
     worker: bool,
+    files_cleaned: bool,
 }
 impl EditionProcess {
     fn id(&self) -> u32 {
@@ -257,22 +404,9 @@ impl EditionProcess {
                 .status(),
         );
     }
-    fn kill_group(&mut self) {
-        self.signal_group("-9");
-        if self.child.try_wait().ok().flatten().is_none() {
-            drop(self.child.kill());
-        }
-        drop(self.child.wait());
-    }
-}
-impl Drop for EditionProcess {
-    fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            self.kill_group();
-        } else {
-            drop(self.child.wait());
-        }
-        if self.worker {
+    fn cleanup_worker_files(&mut self) {
+        if self.worker && !self.files_cleaned {
+            self.files_cleaned = true;
             let crate_dir = root().join("crates/facilitator-worker");
             match std::fs::remove_file(crate_dir.join("wrangler-conformance.toml")) {
                 Ok(()) | Err(_) => {}
@@ -282,6 +416,24 @@ impl Drop for EditionProcess {
             }
         }
     }
+    fn kill_group(&mut self) {
+        self.signal_group("-9");
+        if self.child.try_wait().ok().flatten().is_none() {
+            drop(self.child.kill());
+        }
+        drop(self.child.wait());
+        self.cleanup_worker_files();
+    }
+}
+impl Drop for EditionProcess {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            self.kill_group();
+        } else {
+            drop(self.child.wait());
+        }
+        self.cleanup_worker_files();
+    }
 }
 
 #[cfg(unix)]
@@ -290,10 +442,18 @@ fn process_group(command: &mut Command) -> &mut Command {
     command.process_group(0)
 }
 
-fn spawn_native(root: &Path, out: &Path, chain: &Chain, rpc2: &str) -> EditionProcess {
+fn spawn_native(
+    root: &Path,
+    out: &Path,
+    chain: &Chain,
+    svm: &svm_fixture::SvmChain,
+    rpc2: &str,
+) -> EditionProcess {
     std::fs::create_dir_all(out.join("keys")).unwrap();
     std::fs::create_dir_all(out.join("ledger")).unwrap();
+    std::fs::create_dir_all(out.join("sponsor")).unwrap();
     std::fs::write(out.join("keys/evm.key"), &chain.facilitator_key).unwrap();
+    std::fs::copy(&svm.fee_payer_file, out.join("keys/svm.json")).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -303,15 +463,25 @@ fn spawn_native(root: &Path, out: &Path, chain: &Chain, rpc2: &str) -> EditionPr
         )
         .unwrap();
     }
-    std::fs::write(out.join("facilitator.toml"), native_config()).unwrap();
+    std::fs::write(out.join("facilitator.toml"), native_config(&svm.network)).unwrap();
     let log_file = std::fs::File::create(out.join("native.log")).unwrap();
     let error_file = log_file.try_clone().unwrap();
     let mut command = Command::new(root.join("target/release/facilitator"));
     command
         .args(["serve", "--config"])
         .arg(out.join("facilitator.toml"))
-        .env("EVM_RPC_URL", format!("http://127.0.0.1:{PROXY_PORT}"))
+        .env(
+            "EVM_RPC_URL",
+            std::env::var("FACILITATOR_CONFORMANCE_RPC_EVM")
+                .unwrap_or_else(|_| format!("http://127.0.0.1:{PROXY_PORT}")),
+        )
         .env("EVM_RPC_URL_2", rpc2)
+        .env(
+            "SVM_RPC_URL",
+            std::env::var("FACILITATOR_CONFORMANCE_RPC_SVM")
+                .unwrap_or_else(|_| format!("http://127.0.0.1:{SVM_FORWARD_PORT}")),
+        )
+        .env("SVM_RPC_URL_2", &svm.validator.url)
         .current_dir(out)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -321,22 +491,31 @@ fn spawn_native(root: &Path, out: &Path, chain: &Chain, rpc2: &str) -> EditionPr
         child: command.spawn().unwrap(),
         log: out.join("native.log"),
         worker: false,
+        files_cleaned: false,
     }
 }
 
-fn spawn_worker(root: &Path, out: &Path, chain: &Chain, rpc2: &str) -> EditionProcess {
+fn spawn_worker(
+    root: &Path,
+    out: &Path,
+    chain: &Chain,
+    svm: &svm_fixture::SvmChain,
+    rpc2: &str,
+) -> EditionProcess {
     let worker = root.join("crates/facilitator-worker");
     let production = std::fs::read_to_string(worker.join("wrangler.toml")).unwrap();
     std::fs::write(
         worker.join("wrangler-conformance.toml"),
-        worker_config(&production),
+        worker_config(&production, &worker_embedded_config(&svm.network)),
     )
     .unwrap();
     std::fs::write(
         worker.join(".dev.vars"),
         format!(
-            "EVM_SIGNER_KEY={}\nEVM_RPC_URL=http://127.0.0.1:{PROXY_PORT}\nEVM_RPC_URL_2={rpc2}\n",
-            chain.facilitator_key
+            "EVM_SIGNER_KEY={}\nEVM_RPC_URL=http://127.0.0.1:{PROXY_PORT}\nEVM_RPC_URL_2={rpc2}\nSVM_SIGNER_KEY={}\nSVM_RPC_URL=http://127.0.0.1:{SVM_FORWARD_PORT}\nSVM_RPC_URL_2={}\n",
+            chain.facilitator_key,
+            svm_fixture::secret_b58(&svm.fee_payer_file),
+            svm.validator.url
         ),
     )
     .unwrap();
@@ -367,7 +546,8 @@ fn spawn_worker(root: &Path, out: &Path, chain: &Chain, rpc2: &str) -> EditionPr
             "--persist-to",
         ])
         .arg(&persist)
-        .args(["--config", "wrangler-conformance.toml"])
+        .arg("--config")
+        .arg(worker.join("wrangler-conformance.toml"))
         .current_dir(&worker)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -377,6 +557,7 @@ fn spawn_worker(root: &Path, out: &Path, chain: &Chain, rpc2: &str) -> EditionPr
         child: command.spawn().unwrap(),
         log: out.join("wrangler.log"),
         worker: true,
+        files_cleaned: false,
     }
 }
 
@@ -418,7 +599,7 @@ async fn start_second() -> (ChildKill, String) {
 async fn wait_api(client: &reqwest::Client) {
     for _ in 0..240 {
         if client
-            .get(format!("http://127.0.0.1:{API_PORT}/healthz"))
+            .get(format!("{}/healthz", api_base()))
             .send()
             .await
             .is_ok()
@@ -446,7 +627,7 @@ async fn post_json(
     idem: Option<&str>,
 ) -> reqwest::Response {
     let mut r = client
-        .post(format!("http://127.0.0.1:{API_PORT}{path}"))
+        .post(format!("{}{path}", api_base()))
         .header("content-type", "application/json")
         .body(body);
     r = ip_header(r, ip);
@@ -467,7 +648,7 @@ async fn try_post_json(
     idem: Option<&str>,
 ) -> reqwest::Result<reqwest::Response> {
     let mut r = client
-        .post(format!("http://127.0.0.1:{API_PORT}{path}"))
+        .post(format!("{}{path}", api_base()))
         .header("content-type", "application/json")
         .body(body);
     r = ip_header(r, ip);
@@ -485,7 +666,7 @@ async fn get_json(
     token: Option<&str>,
     ip: &str,
 ) -> reqwest::Response {
-    let mut r = client.get(format!("http://127.0.0.1:{API_PORT}{path}"));
+    let mut r = client.get(format!("{}{path}", api_base()));
     r = ip_header(r, ip);
     if let Some(t) = token {
         r = r.bearer_auth(t);
@@ -514,10 +695,64 @@ async fn conformance_suite() {
     let chain = start_chain(&root).await;
     let (_second_anvil, rpc2) = start_second().await;
     let proxy = start_proxy(chain.url.clone()).await;
-    let mut proc = if edition == "worker" {
-        spawn_worker(&root, &out, &chain, &rpc2)
+    let svm_root = out.join("svm");
+    std::fs::create_dir_all(&svm_root).unwrap();
+    let svm_chain = svm_fixture::SvmChain::start(&svm_root)
+        .await
+        .expect("solana-test-validator is required for conformance");
+    let forwarder = start_tcp_forwarder(&svm_chain.validator.url).await;
+    let mut proc = if edition == "remote" {
+        let embedded = worker_embedded_config(&svm_chain.network);
+        let secrets = format!(
+            "EVM_SIGNER_KEY={}
+EVM_RPC_URL={}
+EVM_RPC_URL_2={rpc2}
+SVM_SIGNER_KEY={}
+SVM_RPC_URL={}
+SVM_RPC_URL_2={}
+",
+            chain.facilitator_key,
+            std::env::var("FACILITATOR_CONFORMANCE_RPC_EVM")
+                .unwrap_or_else(|_| format!("http://127.0.0.1:{PROXY_PORT}")),
+            svm_fixture::secret_b58(&svm_chain.fee_payer_file),
+            std::env::var("FACILITATOR_CONFORMANCE_RPC_SVM")
+                .unwrap_or_else(|_| format!("http://127.0.0.1:{SVM_FORWARD_PORT}")),
+            svm_chain.validator.url,
+        );
+        std::fs::write(out.join("facilitator-config.toml"), embedded).unwrap();
+        std::fs::write(out.join("secrets.env"), secrets).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                out.join("secrets.env"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        println!(
+            "remote configuration: {}",
+            out.join("facilitator-config.toml").display()
+        );
+        println!("remote secrets: {}", out.join("secrets.env").display());
+        let ready_file = std::env::var("FACILITATOR_REMOTE_READY").unwrap_or_else(|_| {
+            panic!("FACILITATOR_REMOTE_READY is required for remote conformance")
+        });
+        for _ in 0..1200 {
+            if Path::new(&ready_file).exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(
+            Path::new(&ready_file).exists(),
+            "remote ready file did not appear"
+        );
+        None
+    } else if edition == "worker" {
+        Some(spawn_worker(&root, &out, &chain, &svm_chain, &rpc2))
     } else {
-        spawn_native(&root, &out, &chain, &rpc2)
+        Some(spawn_native(&root, &out, &chain, &svm_chain, &rpc2))
     };
     let client = reqwest::Client::builder()
         .http1_only()
@@ -548,7 +783,7 @@ async fn conformance_suite() {
     let absent = post_json(&client, "/verify", b"{}".into(), None, &next_ip(), None).await;
     let malformed = ip_header(
         client
-            .post(format!("http://127.0.0.1:{API_PORT}/verify"))
+            .post(format!("{}/verify", api_base()))
             .header("content-type", "application/json")
             .header("authorization", "NotBearer token")
             .body(b"{}".to_vec()),
@@ -580,13 +815,24 @@ async fn conformance_suite() {
     // 7 and 9 early: supported/health/readiness.
     let supported = get_json(&client, "/supported", Some(TOKEN), &next_ip()).await;
     let signer = address(1).to_string();
-    let expected = format!(
-        "{{\"kinds\":[{{\"x402Version\":2,\"scheme\":\"exact\",\"network\":\"eip155:31337\"}},{{\"x402Version\":2,\"scheme\":\"exact\",\"network\":\"eip155:31338\"}}],\"extensions\":[],\"signers\":{{\"eip155:*\":[\"{signer}\"]}}}}"
-    );
+    let supported_status = supported.status();
+    let supported_json: Value = supported.json().await.unwrap();
+    let expected_kinds = json!([
+        {"x402Version":2,"scheme":"exact","network":"eip155:31337"},
+        {"x402Version":2,"scheme":"exact","network":"eip155:31338"},
+        {"x402Version":2,"scheme":"exact","network":svm_chain.network,"extra":{"feePayer":svm_chain.fee_payer,"transactionVersions":[0],"ataCreationSponsored":true}}
+    ]);
+    let expected_signers = json!({
+        "eip155:*":[signer],
+        "solana:*":[svm_chain.fee_payer]
+    });
     result(
         &mut table,
         "case07_supported_exact",
-        supported.status() == 200 && supported.text().await.unwrap() == expected,
+        supported_status == 200
+            && supported_json.get("kinds") == Some(&expected_kinds)
+            && supported_json.get("extensions") == Some(&json!([]))
+            && supported_json.get("signers") == Some(&expected_signers),
     );
     let health = get_json(&client, "/healthz", None, &next_ip()).await;
     let ready = get_json(&client, "/readyz", None, &next_ip()).await;
@@ -597,7 +843,7 @@ async fn conformance_suite() {
         .and_then(Value::as_array)
         .cloned()
         .unwrap();
-    let network_shape = networks.len() == 2
+    let network_shape = networks.len() == 3
         && networks.iter().all(|network| {
             network.get("ready").and_then(Value::as_bool) == Some(true)
                 && network.get("id").and_then(Value::as_str).is_some()
@@ -693,36 +939,31 @@ async fn conformance_suite() {
             && second.status() == 429
             && second.text().await.unwrap() == r#"{"error":"rate_limited"}"#,
     );
-    // 6: native-only per-key limit.
-    if edition == "native" {
-        let kip = next_ip();
-        let a = post_json(
-            &client,
-            "/verify",
-            body.clone(),
-            Some(RATE_TOKEN),
-            &kip,
-            None,
-        )
-        .await;
-        let b = post_json(
-            &client,
-            "/verify",
-            body.clone(),
-            Some(RATE_TOKEN),
-            &next_ip(),
-            None,
-        )
-        .await;
-        result(
-            &mut table,
-            "case06_per_key_429",
-            a.status() == 200 && b.status() == 429 && b.headers().get("retry-after").is_some(),
-        );
-    } else {
-        println!("case06_per_key_429\tskipped for worker: per-key limits are pending PR 3");
-        table.push("case06_per_key_429\tskipped".into());
-    }
+    // 6: per-key limit inside the edition request path.
+    let kip = next_ip();
+    let a = post_json(
+        &client,
+        "/verify",
+        body.clone(),
+        Some(RATE_TOKEN),
+        &kip,
+        None,
+    )
+    .await;
+    let b = post_json(
+        &client,
+        "/verify",
+        body.clone(),
+        Some(RATE_TOKEN),
+        &next_ip(),
+        None,
+    )
+    .await;
+    result(
+        &mut table,
+        "case06_per_key_429",
+        a.status() == 200 && b.status() == 429 && b.headers().get("retry-after").is_some(),
+    );
 
     // 8: verify/settle/duplicate/idempotent replay.
     let buyer_before = token_balance(&chain.url, chain.token, chain.buyer_address).await;
@@ -789,129 +1030,389 @@ async fn conformance_suite() {
             && merchant_after - merchant_before == AMOUNT,
     );
 
-    // 11: crash and reconcile. Uses the native E2 mechanism: automine off, record+broadcast, kill, restart, claimant replay.
-    let crash_buyer_before = token_balance(&chain.url, chain.token, chain.buyer_address).await;
-    let crash_merchant_before =
-        token_balance(&chain.url, chain.token, chain.merchant_address).await;
-    let crash_payment = smoke_payment(&chain).await;
-    let crash_body = serde_json::to_vec(&crash_payment).unwrap();
-
-    rpc(&chain.url, "evm_setAutomine", json!([false])).await;
-    let nonce_before = hex_u64(
-        &rpc(
-            &chain.url,
-            "eth_getTransactionCount",
-            json!([address(1).to_string(), "latest"]),
-        )
-        .await,
+    // 12: SVM verify, settle, duplicate and idempotent replay.
+    let svm_payments = svm_fixture::SvmPayments::new(&svm_chain, &api_base()).await;
+    let svm_merchant_before = svm_chain.token_balance(&svm_chain.merchant_ata);
+    let svm_payment = svm_payments.request().await;
+    let svm_body = serde_json::to_vec(&svm_payment).unwrap();
+    let svm_verify = post_json(
+        &client,
+        "/verify",
+        svm_body.clone(),
+        Some(TOKEN),
+        &next_ip(),
+        None,
+    )
+    .await;
+    let svm_verify_json: Value = svm_verify.json().await.unwrap();
+    let svm_settle = post_json(
+        &client,
+        "/settle",
+        svm_body.clone(),
+        Some(TOKEN),
+        &next_ip(),
+        Some("svm-case12"),
+    )
+    .await;
+    let svm_settle_json: Value = svm_settle.json().await.unwrap();
+    let svm_tx = svm_settle_json
+        .get("transaction")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned();
+    let svm_dup = post_json(
+        &client,
+        "/settle",
+        svm_body.clone(),
+        Some(TOKEN),
+        &next_ip(),
+        None,
+    )
+    .await;
+    let svm_dup_json: Value = svm_dup.json().await.unwrap();
+    let svm_replay = post_json(
+        &client,
+        "/settle",
+        svm_body,
+        Some(TOKEN),
+        &next_ip(),
+        Some("svm-case12"),
+    )
+    .await;
+    let svm_replay_json: Value = svm_replay.json().await.unwrap();
+    let svm_merchant_after = svm_chain.token_balance(&svm_chain.merchant_ata);
+    result(
+        &mut table,
+        "case12_svm_verify_settle_duplicate_replay",
+        svm_verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+            && svm_settle_json.get("success").and_then(Value::as_bool) == Some(true)
+            && svm_dup_json.get("errorReason").and_then(Value::as_str)
+                == Some("duplicate_settlement")
+            && svm_dup_json.get("transaction").and_then(Value::as_str) == Some(&svm_tx)
+            && svm_replay_json.get("success").and_then(Value::as_bool) == Some(true)
+            && svm_replay_json.get("transaction").and_then(Value::as_str) == Some(&svm_tx)
+            && svm_merchant_after - svm_merchant_before == svm_fixture::SVM_PAYMENT_AMOUNT,
     );
-    *proxy.tx.lock().unwrap() = None;
-    let crash_client = client.clone();
-    let crash_ip = next_ip();
-    let crash_task = tokio::spawn(async move {
-        drop(
-            try_post_json(
-                &crash_client,
-                "/settle",
-                crash_body,
-                Some(TOKEN),
-                &crash_ip,
-                Some("crash-case"),
+
+    let repeat = std::env::var("FACILITATOR_CONFORMANCE_REPEAT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    for iteration in 0..repeat {
+        let repeated_evm = serde_json::to_vec(&smoke_payment(&chain).await).unwrap();
+        let evm_verify = post_json(
+            &client,
+            "/verify",
+            repeated_evm.clone(),
+            Some(TOKEN),
+            &next_ip(),
+            None,
+        )
+        .await;
+        let evm_settle = post_json(
+            &client,
+            "/settle",
+            repeated_evm,
+            Some(TOKEN),
+            &next_ip(),
+            Some(&format!("repeat-evm-{iteration}")),
+        )
+        .await;
+        let evm_settle_json: Value = evm_settle.json().await.unwrap();
+        let repeated_svm = serde_json::to_vec(&svm_payments.request().await).unwrap();
+        let svm_repeat_verify = post_json(
+            &client,
+            "/verify",
+            repeated_svm.clone(),
+            Some(TOKEN),
+            &next_ip(),
+            None,
+        )
+        .await;
+        let svm_repeat_settle = post_json(
+            &client,
+            "/settle",
+            repeated_svm,
+            Some(TOKEN),
+            &next_ip(),
+            Some(&format!("repeat-svm-{iteration}")),
+        )
+        .await;
+        let svm_repeat_json: Value = svm_repeat_settle.json().await.unwrap();
+        result(
+            &mut table,
+            &format!("case_repeat_{iteration}_verify_settle"),
+            evm_verify.status() == 200
+                && svm_repeat_verify.status() == 200
+                && evm_settle_json.get("success").and_then(Value::as_bool) == Some(true)
+                && svm_repeat_json.get("success").and_then(Value::as_bool) == Some(true),
+        );
+    }
+
+    // 13: SVM ordered failover. Endpoint 0 was used while up; stopping it must settle through endpoint 1.
+    if edition == "remote" {
+        println!("case13_svm_ordered_failover\tskipped for remote: needs process control");
+        table.push("case13_svm_ordered_failover\tskipped".into());
+    } else {
+        let failover_payment = svm_payments.request().await;
+        let failover_body = serde_json::to_vec(&failover_payment).unwrap();
+        forwarder.stop();
+        let failover_verify = post_json(
+            &client,
+            "/verify",
+            failover_body.clone(),
+            Some(TOKEN),
+            &next_ip(),
+            None,
+        )
+        .await;
+        let failover_settle = post_json(
+            &client,
+            "/settle",
+            failover_body,
+            Some(TOKEN),
+            &next_ip(),
+            Some("svm-failover"),
+        )
+        .await;
+        let failover_verify_json: Value = failover_verify.json().await.unwrap();
+        let failover_json: Value = failover_settle.json().await.unwrap();
+        result(
+            &mut table,
+            "case13_svm_ordered_failover",
+            failover_verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+                && failover_json.get("success").and_then(Value::as_bool) == Some(true),
+        );
+    }
+
+    // 14: ATA sponsorship budget, durable across an edition restart where process control exists.
+    let merchants = (1..=4)
+        .map(|index| {
+            let (_, public) = svm_fixture::new_keypair(
+                &svm_chain.validator,
+                &svm_root,
+                &format!("sponsor-merchant-{index}"),
+            );
+            let ata = svm_fixture::token_account(
+                &svm_chain.validator,
+                &svm_chain.cli_config,
+                &svm_chain.mint,
+                &public,
+            );
+            (public, ata)
+        })
+        .collect::<Vec<_>>();
+    for (_, ata) in &merchants {
+        assert!(!svm_fixture::ata_exists(&svm_chain, ata).await);
+    }
+    async fn settle_svm(
+        client: &reqwest::Client,
+        payment: &PaymentRequest,
+        ip: &str,
+        claimant: &str,
+    ) -> Value {
+        let response = post_json(
+            client,
+            "/settle",
+            serde_json::to_vec(payment).unwrap(),
+            Some(TOKEN),
+            ip,
+            Some(claimant),
+        )
+        .await;
+        response.json().await.unwrap()
+    }
+    let first_sponsored = svm_payments.request_for(&merchants[0].0, true).await;
+    let first_response = settle_svm(&client, &first_sponsored, &next_ip(), "sponsor-first").await;
+    let second_sponsored = svm_payments.request_for(&merchants[1].0, true).await;
+    let second_response =
+        settle_svm(&client, &second_sponsored, &next_ip(), "sponsor-second").await;
+    let first_granted = first_response.get("success").and_then(Value::as_bool) == Some(true)
+        && svm_fixture::ata_exists(&svm_chain, &merchants[0].1).await
+        && svm_chain.token_balance(&merchants[0].1) == svm_fixture::SVM_PAYMENT_AMOUNT;
+    let second_refused = second_response.get("success").and_then(Value::as_bool) == Some(false)
+        && second_response
+            .get("errorReason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .contains("split_ata_creation_not_authorized")
+        && !svm_fixture::ata_exists(&svm_chain, &merchants[1].1).await;
+
+    let mut third_refused = true;
+    if edition == "remote" {
+        println!("case14 restart step\tskipped for remote: needs process control");
+    } else {
+        proc.as_mut().unwrap().kill_group();
+        proc = Some(if edition == "worker" {
+            spawn_worker(&root, &out, &chain, &svm_chain, &rpc2)
+        } else {
+            spawn_native(&root, &out, &chain, &svm_chain, &rpc2)
+        });
+        wait_api(&client).await;
+        let third = svm_payments.request_for(&merchants[2].0, true).await;
+        let third_response = settle_svm(&client, &third, &next_ip(), "sponsor-third").await;
+        third_refused = third_response.get("success").and_then(Value::as_bool) == Some(false)
+            && third_response
+                .get("errorReason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("split_ata_creation_not_authorized")
+            && !svm_fixture::ata_exists(&svm_chain, &merchants[2].1).await;
+    }
+
+    let other_index = if edition == "remote" { 2 } else { 3 };
+    let (buyer_file, buyer) =
+        svm_fixture::new_keypair(&svm_chain.validator, &svm_root, "sponsor-buyer-2");
+    svm_fixture::fund_buyer(&svm_chain, &buyer);
+    let payments_two = svm_fixture::SvmPayments::with_client_secret(
+        &svm_chain,
+        &api_base(),
+        &svm_fixture::secret_b58(&buyer_file),
+    )
+    .await;
+    let fourth = payments_two
+        .request_for(&merchants[other_index].0, true)
+        .await;
+    let fourth_response = settle_svm(&client, &fourth, &next_ip(), "sponsor-fourth").await;
+    let fourth_granted = fourth_response.get("success").and_then(Value::as_bool) == Some(true)
+        && svm_fixture::ata_exists(&svm_chain, &merchants[other_index].1).await
+        && svm_chain.token_balance(&merchants[other_index].1) == svm_fixture::SVM_PAYMENT_AMOUNT;
+    result(
+        &mut table,
+        "case14_svm_ata_sponsorship",
+        first_granted && second_refused && third_refused && fourth_granted,
+    );
+
+    let mut restarted: Option<EditionProcess> = None;
+    if edition != "remote" {
+        // 11: crash and reconcile. Uses the native E2 mechanism: automine off, record+broadcast, kill, restart, claimant replay.
+        let crash_buyer_before = token_balance(&chain.url, chain.token, chain.buyer_address).await;
+        let crash_merchant_before =
+            token_balance(&chain.url, chain.token, chain.merchant_address).await;
+        let crash_payment = smoke_payment(&chain).await;
+        let crash_body = serde_json::to_vec(&crash_payment).unwrap();
+
+        rpc(&chain.url, "evm_setAutomine", json!([false])).await;
+        let nonce_before = hex_u64(
+            &rpc(
+                &chain.url,
+                "eth_getTransactionCount",
+                json!([address(1).to_string(), "latest"]),
             )
             .await,
         );
-    });
-    let mut broadcast = false;
-    for _ in 0..200 {
-        if proxy.tx.lock().unwrap().is_some() {
-            broadcast = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(broadcast, "settlement was not broadcast");
-    let crash_tx = proxy.tx.lock().unwrap().clone().unwrap();
-    proc.kill_group();
-    drop(crash_task);
-    if edition == "native" {
-        let conn = rusqlite::Connection::open_with_flags(
-            out.join("ledger/facilitator.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let count: i64 = conn
-            .query_row(
-                "select count(*) from settlements where state=1 and tx=?1",
-                [&crash_tx],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1, "pending native ledger row missing");
-    }
-    rpc(&chain.url, "evm_setAutomine", json!([true])).await;
-    rpc(&chain.url, "evm_mine", json!([])).await;
-    let mut restarted = if edition == "worker" {
-        spawn_worker(&root, &out, &chain, &rpc2)
-    } else {
-        spawn_native(&root, &out, &chain, &rpc2)
-    };
-    wait_api(&client).await;
-    if edition == "worker" {
-        let _ = get_json(&client, "/readyz", None, &next_ip()).await;
-        let mut pending_metric = false;
+        *proxy.tx.lock().unwrap() = None;
+        let crash_client = client.clone();
+        let crash_ip = next_ip();
+        let crash_task = tokio::spawn(async move {
+            drop(
+                try_post_json(
+                    &crash_client,
+                    "/settle",
+                    crash_body,
+                    Some(TOKEN),
+                    &crash_ip,
+                    Some("crash-case"),
+                )
+                .await,
+            );
+        });
+        let mut broadcast = false;
         for _ in 0..200 {
-            let text = std::fs::read_to_string(&restarted.log).unwrap();
-            pending_metric = text
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .any(|event| {
-                    event.get("metric").and_then(Value::as_str)
-                        == Some("facilitator_ledger_records")
-                        && event.pointer("/labels/state").and_then(Value::as_str) == Some("pending")
-                        && event.get("value").and_then(Value::as_f64) == Some(1.0)
-                });
-            if pending_metric {
+            if proxy.tx.lock().unwrap().is_some() {
+                broadcast = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(pending_metric, "pending worker metric missing");
-    }
-    let retry_payment = crash_payment;
-    let retry_body = serde_json::to_vec(&retry_payment).unwrap();
-    let retry = post_json(
-        &client,
-        "/settle",
-        retry_body,
-        Some(TOKEN),
-        &next_ip(),
-        Some("crash-case"),
-    )
-    .await;
-    let retry_status = retry.status();
-    let retry_json: Value = retry.json().await.unwrap();
-    let receipt = receipt(&chain.url, &crash_tx).await;
-    let nonce_after = hex_u64(
-        &rpc(
-            &chain.url,
-            "eth_getTransactionCount",
-            json!([address(1).to_string(), "latest"]),
+        assert!(broadcast, "settlement was not broadcast");
+        let crash_tx = proxy.tx.lock().unwrap().clone().unwrap();
+        proc.as_mut().unwrap().kill_group();
+        drop(crash_task);
+        if edition == "native" {
+            let conn = rusqlite::Connection::open_with_flags(
+                out.join("ledger/facilitator.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "select count(*) from settlements where state=1 and tx=?1",
+                    [&crash_tx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "pending native ledger row missing");
+        }
+        rpc(&chain.url, "evm_setAutomine", json!([true])).await;
+        rpc(&chain.url, "evm_mine", json!([])).await;
+        restarted = Some(if edition == "worker" {
+            spawn_worker(&root, &out, &chain, &svm_chain, &rpc2)
+        } else {
+            spawn_native(&root, &out, &chain, &svm_chain, &rpc2)
+        });
+        wait_api(&client).await;
+        if edition == "worker" {
+            let _ = get_json(&client, "/readyz", None, &next_ip()).await;
+            let mut pending_metric = false;
+            for _ in 0..200 {
+                let text = std::fs::read_to_string(&restarted.as_ref().unwrap().log).unwrap();
+                pending_metric = text
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .any(|event| {
+                        event.get("metric").and_then(Value::as_str)
+                            == Some("facilitator_ledger_records")
+                            && event.pointer("/labels/state").and_then(Value::as_str)
+                                == Some("pending")
+                            && event.get("value").and_then(Value::as_f64) == Some(1.0)
+                    });
+                if pending_metric {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(pending_metric, "pending worker metric missing");
+        }
+        let retry_payment = crash_payment;
+        let retry_body = serde_json::to_vec(&retry_payment).unwrap();
+        let retry = post_json(
+            &client,
+            "/settle",
+            retry_body,
+            Some(TOKEN),
+            &next_ip(),
+            Some("crash-case"),
         )
-        .await,
-    );
-    let buyer_final = token_balance(&chain.url, chain.token, chain.buyer_address).await;
-    let merchant_final = token_balance(&chain.url, chain.token, chain.merchant_address).await;
-    result(
-        &mut table,
-        "case11_crash_reconcile",
-        retry_status == 200
-            && retry_json.get("success").and_then(Value::as_bool) == Some(true)
-            && retry_json.get("transaction").and_then(Value::as_str) == Some(crash_tx.as_str())
-            && receipt.get("status").and_then(Value::as_str) == Some("0x1")
-            && crash_buyer_before - buyer_final == AMOUNT
-            && merchant_final - crash_merchant_before == AMOUNT
-            && nonce_after == nonce_before + 1,
-    );
+        .await;
+        let retry_status = retry.status();
+        let retry_json: Value = retry.json().await.unwrap();
+        let receipt = receipt(&chain.url, &crash_tx).await;
+        let nonce_after = hex_u64(
+            &rpc(
+                &chain.url,
+                "eth_getTransactionCount",
+                json!([address(1).to_string(), "latest"]),
+            )
+            .await,
+        );
+        let buyer_final = token_balance(&chain.url, chain.token, chain.buyer_address).await;
+        let merchant_final = token_balance(&chain.url, chain.token, chain.merchant_address).await;
+        result(
+            &mut table,
+            "case11_crash_reconcile",
+            retry_status == 200
+                && retry_json.get("success").and_then(Value::as_bool) == Some(true)
+                && retry_json.get("transaction").and_then(Value::as_str) == Some(crash_tx.as_str())
+                && receipt.get("status").and_then(Value::as_str) == Some("0x1")
+                && crash_buyer_before - buyer_final == AMOUNT
+                && merchant_final - crash_merchant_before == AMOUNT
+                && nonce_after == nonce_before + 1,
+        );
+    } else {
+        println!("case11_crash_reconcile\tskipped for remote: needs process control");
+        table.push("case11_crash_reconcile\tskipped".into());
+    }
 
     // 10: drain, native only and last.
     if edition == "native" {
@@ -941,7 +1442,7 @@ async fn conformance_suite() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(drain_broadcast, "drain settlement was not broadcast");
-        restarted.signal_group("-TERM");
+        restarted.as_mut().unwrap().signal_group("-TERM");
         tokio::time::sleep(Duration::from_millis(20)).await;
         let draining = get_json(&client, "/readyz", None, &next_ip()).await;
         let draining_status = draining.status();
@@ -955,7 +1456,13 @@ async fn conformance_suite() {
             None,
         )
         .await;
-        let still_running = restarted.child.try_wait().unwrap().is_none();
+        let still_running = restarted
+            .as_mut()
+            .unwrap()
+            .child
+            .try_wait()
+            .unwrap()
+            .is_none();
         rpc(&chain.url, "evm_setAutomine", json!([true])).await;
         rpc(&chain.url, "evm_mine", json!([])).await;
         let drained = drain_task.await.unwrap();
@@ -963,7 +1470,7 @@ async fn conformance_suite() {
         let drained_body: Value = drained.json().await.unwrap();
         let mut exit_status = None;
         for _ in 0..200 {
-            if let Some(status) = restarted.child.try_wait().unwrap() {
+            if let Some(status) = restarted.as_mut().unwrap().child.try_wait().unwrap() {
                 exit_status = Some(status);
                 break;
             }
@@ -981,7 +1488,7 @@ async fn conformance_suite() {
                 && exit_status.is_some_and(|status| status.success()),
         );
     } else {
-        println!("case10_drain	skipped for worker: Workers edition has no drain");
+        println!("case10_drain	skipped for {edition}: needs native process control");
         table.push("case10_drain	skipped".into());
     }
 
@@ -990,7 +1497,7 @@ async fn conformance_suite() {
         println!("{row}");
     }
     println!("conformance_{edition}=pass");
-    drop(restarted);
     drop(proc);
     drop(proxy);
+    drop(forwarder);
 }

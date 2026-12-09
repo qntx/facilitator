@@ -1735,6 +1735,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
  "axum",
+ "bs58",
  "r402",
  "reqwest",
  "rusqlite",

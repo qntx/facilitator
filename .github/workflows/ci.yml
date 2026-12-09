@@ -166,7 +166,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: conformance-native
-      - run: crates/facilitator-conformance/run.sh native
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run native conformance
+        env:
+          FACILITATOR_SOLANA_TEST_VALIDATOR: /tmp/agave/solana-release/bin/solana-test-validator
+        run: crates/facilitator-conformance/run.sh native
 
   conformance-worker:
     name: Workers black-box conformance and ledger contract
@@ -191,7 +200,16 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo install worker-build --version 0.9.0 --locked
-      - run: crates/facilitator-conformance/run.sh worker
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run Workers conformance
+        env:
+          FACILITATOR_SOLANA_TEST_VALIDATOR: /tmp/agave/solana-release/bin/solana-test-validator
+        run: crates/facilitator-conformance/run.sh worker
       - run: crates/facilitator-conformance/ledger-contract.sh target/ledger-contract-ci
 
   svm-chain:

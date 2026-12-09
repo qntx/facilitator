@@ -291,3 +291,8 @@ async fn smoke_payment(chain: &Chain) -> PaymentRequest {
         payment_requirements,
     }
 }
+
+pub(crate) mod svm_fixture {
+    include!("svm.rs");
+}
+
