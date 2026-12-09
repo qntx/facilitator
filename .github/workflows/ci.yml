@@ -249,6 +249,60 @@ jobs:
             exit 1
           fi
 
+  upstream-e2e:
+    name: upstream x402 e2e
+    # Not required by gate: this job depends on an external repository checkout
+    # and the upstream harness's stability. After 10 consecutive green runs the
+    # repository owner may add it to gate.needs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+      - name: Enable corepack for the upstream-pinned pnpm
+        run: corepack enable
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: upstream-e2e
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/facilitator-e2e/upstream
+            ~/.cache/facilitator-e2e/pnpm-store
+            ~/.cache/facilitator-e2e/go-build
+            ~/.cache/facilitator-e2e/go-mod
+          key: upstream-e2e-ab40a491a32de8378f86017e680190c52ebb6bfb
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run the upstream e2e matrix
+        env:
+          FACILITATOR_E2E_LANGUAGES: typescript,go
+        run: |
+          mkdir -p target
+          bash e2e/upstream.sh 2>&1 | tee target/upstream-e2e-driver.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: upstream-e2e-logs
+          path: |
+            target/upstream-e2e-driver.log
+            target/e2e-upstream/
+          retention-days: 7
+          if-no-files-found: ignore
+
   gate:
     if: always()
     needs: [taplo, ci, toolchain, nightly-lint, checks, evm-chain, svm-chain, container]
