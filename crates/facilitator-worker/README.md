@@ -65,7 +65,10 @@ Durable Object SQLite is the authoritative ledger copy.
 
 Local conformance uses 127.0.0.1 ports 18630–18649 for the Workers-edition
 anvil, wrangler dev server and inspector, leaving the lower native-test
-port range free.
+port range free. Local verification cannot observe Analytics Engine writes:
+miniflare 5.20261006.1-alpha implements `writeDataPoint` as a no-op in
+`miniflare/dist/src/workers/analytics-engine/analytics-engine.worker.js`,
+so the conformance log proves the binding and metric lines, not persistence.
 
 ## License
 
