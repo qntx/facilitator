@@ -102,7 +102,27 @@ created; it is best effort, not a guarantee or a jurisdiction, and existing
 objects do not move because the hint changes
 (<https://developers.cloudflare.com/durable-objects/reference/data-location/>).
 
-TODO(lead): measured recommendation.
+### Recommended `location_hint` (measured)
+
+Place each network's object next to its RPC provider, not next to its callers. A settlement makes several
+sequential RPC round trips (identity gate, reads, send, receipt polling); a caller pays the entry→object hop
+once per request. Measured on 2026-12-09 from a deployed Durable Object probe (median of 10 `eth_chainId` /
+`getHealth` calls after one warm-up):
+
+| Object placement | `https://sepolia.base.org` | `https://ethereum-sepolia-rpc.publicnode.com` | `https://api.devnet.solana.com` |
+|---|---:|---:|---:|
+| no hint, first request from Singapore (SIN) | 239 ms | 171.5 ms | 7.5 ms |
+| `enam` (ATL) | 19 ms | 22.5 ms | 23 ms |
+| `wnam` (SEA) | 67.5 ms | 74.5 ms | 62.5 ms |
+| `weur` (MAD) | 92.5 ms | 41.5 ms | 38 ms |
+| `eeur` (WAW) | 107.5 ms | 27.5 ms | 26 ms |
+| `apac` (SIN) | 238 ms | 172.5 ms | 88.5 ms |
+| `oc` (MEL) | 216 ms | 120 ms | 98 ms |
+
+Set `location_hint` to the region of the network's primary RPC endpoint (for most US-hosted EVM providers
+`enam`). Without a hint an object is created near the request that first reaches it, which may be far from the
+RPC provider. A hint is best effort and applies only when the object is created; an existing object does not
+move.
 
 ## 5. Upgrades and crashes
 
@@ -132,7 +152,12 @@ as one transaction (<https://developers.cloudflare.com/durable-objects/api/sqlit
   network, because every network has its own object. Counters reset when the
   object is evicted, just as native in-process counters reset on restart.
 - The client-prefix `CLIENT_LIMITER` is approximate and per Cloudflare
-  location, not a strict global counter.
+  location, not a strict global counter. In the deployed preview it
+  over-admitted about 20× at `limit = 5` from one location: 88 of 120
+  sequential requests were allowed in one minute, and about 100 of 300 were
+  allowed in a 4 s burst (evidence kept in the lane log). Operators needing a
+  strict prefix limit must front the Worker with Cloudflare WAF rate limiting
+  rules or accept the approximation.
 - There is no graceful drain and no `/metrics` listener. `/healthz` remains
   process liveness and `/readyz` is computed on demand.
 - Metrics are JSON log lines and fire-and-forget Analytics Engine data
@@ -147,6 +172,25 @@ as one transaction (<https://developers.cloudflare.com/durable-objects/api/sqlit
 - `settle.shutdown_grace`, `server.listen` and `server.metrics_listen` are
   accepted only because the configuration schema is shared; they have no
   Workers effect.
+
+### Measured resource use (deployed preview, 2026-12-09)
+
+CPU time per invocation from `wrangler tail` (`cpuTime`), two remote conformance runs (10 and 20 repeated
+payments):
+
+| Invocation | median | p90 | max |
+|---|---:|---:|---:|
+| object `/settle` EVM | 12–13 ms | 13–14 ms | 18 ms |
+| object `/settle` SVM | 9–10 ms | 9–13 ms | 19 ms |
+| object `/verify` EVM | 5 ms | 5–6 ms | 8 ms |
+| object `/verify` SVM | 2–4 ms | 2–4 ms | 16 ms |
+| entry `/verify`, `/settle` (forwarding) | 2–3 ms | 3–7 ms | 10 ms |
+| entry first `/supported` of an isolate (builds the supported-only engine) | 40–45 ms | — | 85 ms |
+
+Worker start-up time reported by `wrangler deploy`: 11–42 ms over 10 uploads (platform cap 1 s). The Free plan
+allows 10 ms CPU per request; settlements and cold isolates exceed it, so the Workers edition needs the Workers
+Paid plan (default 30 s per request). Analytics Engine must be enabled on the account before the first deploy
+(otherwise the upload fails with API error 10089).
 
 ## 7. Local conformance
 
