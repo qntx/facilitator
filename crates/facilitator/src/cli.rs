@@ -55,11 +55,8 @@ pub enum CliError {
     #[error("{0}")]
     Rpc(#[from] RpcLoadError),
     /// The shared HTTP transport could not be built.
-    #[error("HTTP transport failed: {source}")]
-    Transport {
-        /// Transport construction error.
-        source: r402::transport::BuildError,
-    },
+    #[error("{0}")]
+    Transport(#[from] r402::transport::BuildError),
     /// Runtime wiring failed.
     #[error("wiring failed: {0}")]
     Wiring(#[from] crate::wiring::WiringError),
@@ -146,10 +143,7 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
             }
             output.push("sponsorship store: ok\n".to_owned());
         }
-        let transport: std::sync::Arc<dyn r402::transport::HttpTransport> = std::sync::Arc::new(
-            r402::transport::ReqwestTransport::new()
-                .map_err(|source| CliError::Transport { source })?,
-        );
+        let transport = http_transport()?;
         let wired = crate::wiring::build(
             &config,
             &signers,
@@ -214,6 +208,12 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
     print_stdout(&output.concat())
 }
 
+fn http_transport() -> Result<std::sync::Arc<dyn r402::transport::HttpTransport>, CliError> {
+    let transport: std::sync::Arc<dyn r402::transport::HttpTransport> =
+        std::sync::Arc::new(r402::transport::ReqwestTransport::new()?);
+    Ok(transport)
+}
+
 fn print_stdout(output: &str) -> Result<(), CliError> {
     use std::io::Write as _;
     let stdout = std::io::stdout();
@@ -225,10 +225,7 @@ fn print_stdout(output: &str) -> Result<(), CliError> {
 async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Exit, CliError> {
     let (config, signers, endpoints) = load_all(path, Mode { dev })?;
     let metrics_handle = crate::metrics::install()?;
-    let transport: std::sync::Arc<dyn r402::transport::HttpTransport> = std::sync::Arc::new(
-        r402::transport::ReqwestTransport::new()
-            .map_err(|source| CliError::Transport { source })?,
-    );
+    let transport = http_transport()?;
     let wired = crate::wiring::build(
         &config,
         &signers,
