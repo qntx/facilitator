@@ -148,10 +148,12 @@ fn build_ledger(
             capacity,
             busy_timeout,
         } => {
+            let queue = usize::try_from(config.settle.max_in_flight.get()).unwrap_or(usize::MAX);
+            let queue = NonZeroUsize::new(queue).unwrap_or(NonZeroUsize::MAX);
             let options = Options {
                 capacity: usize::try_from(capacity.get()).unwrap_or(usize::MAX),
                 busy_timeout: *busy_timeout,
-                queue: NonZeroUsize::new(1024).unwrap_or(NonZeroUsize::MIN),
+                queue,
             };
             let ledger = Arc::new(
                 SqliteLedger::open(path, options, clock)
