@@ -150,6 +150,50 @@ jobs:
           FACILITATOR_REQUIRE_CHAINS: "1"
         run: cargo test -p facilitator --all-features --test process_evm -- --nocapture
 
+  conformance-native:
+    name: native black-box conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: conformance-native
+      - run: crates/facilitator-conformance/run.sh native
+
+  conformance-worker:
+    name: Workers black-box conformance and ledger contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: conformance-worker
+      - name: Install the wasm32 target and worker-build
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install worker-build --version 0.9.0 --locked
+      - run: crates/facilitator-conformance/run.sh worker
+      - run: crates/facilitator-conformance/ledger-contract.sh target/ledger-contract-ci
+
   svm-chain:
     name: SVM process chain tests
     runs-on: ubuntu-latest
@@ -327,7 +371,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [taplo, ci, wasm32, toolchain, nightly-lint, checks, evm-chain, svm-chain, container]
+    needs: [taplo, ci, wasm32, toolchain, nightly-lint, checks, evm-chain, conformance-native, conformance-worker, svm-chain, container]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
