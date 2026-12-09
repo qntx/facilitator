@@ -63,6 +63,10 @@ fn build_supported(env: &Env) -> Result<r402::facilitator::Facilitator, String> 
     let ledger: Arc<dyn SettlementLedger> = Arc::new(MemoryLedger::new(1, clock));
     let spawn: Arc<dyn r402::core::settle::Spawn> = Arc::new(EntrySpawn);
     let transport: Arc<dyn r402::transport::HttpTransport> = Arc::new(FetchTransport);
+    let sponsor = config.limits.svm.ata_sponsorship.as_ref().map(|_| {
+        let budget: Arc<dyn r402::svm::sponsor::SponsorBudget> = Arc::new(NeverSponsor);
+        budget
+    });
     wiring::build(
         &config,
         &signers,
@@ -71,7 +75,7 @@ fn build_supported(env: &Env) -> Result<r402::facilitator::Facilitator, String> 
             runtime: runtime(spawn),
             transport,
             ledger,
-            sponsor: None,
+            sponsor,
             observer: Arc::new(MetricsObserver),
         },
     )
@@ -138,6 +142,23 @@ impl ClientLimiter for WorkerClients {
                 Err(error) => Err(Self::deny(Some(error))),
             }
         }))
+    }
+}
+
+struct NeverSponsor;
+
+impl r402::svm::sponsor::SponsorBudget for NeverSponsor {
+    fn charge<'a>(
+        &'a self,
+        _network: &'a r402::core::network::Network,
+        _payer: &'a solana_address::Address,
+        _accounts: usize,
+    ) -> r402::core::BoxFuture<'a, Result<bool, r402::core::error::Fault>> {
+        Box::pin(async {
+            Err(r402::core::error::Fault::bare(
+                r402::core::error::FaultKind::Ledger,
+            ))
+        })
     }
 }
 
@@ -246,6 +267,23 @@ async fn worker_to_axum(mut response: Response) -> worker::Result<AxumResponse> 
     Ok(converted)
 }
 
+fn network_stub(
+    env: &Env,
+    config: &Config,
+    network: &str,
+) -> worker::Result<worker::durable::Stub> {
+    let namespace = env.durable_object("NETWORK")?;
+    let hint = config
+        .network
+        .iter()
+        .find(|candidate| candidate.id.to_string() == network)
+        .and_then(|candidate| candidate.location_hint.as_deref());
+    hint.map_or_else(
+        || namespace.get_by_name(network),
+        |hint| namespace.get_by_name_with_location_hint(network, hint),
+    )
+}
+
 async fn forward_result(
     env: Env,
     config: Config,
@@ -266,8 +304,7 @@ async fn forward_result(
     init.with_body(Some(body.into()));
     let forwarded =
         worker::Request::new_with_init(&format!("https://network-object{path}"), &init)?;
-    let namespace = env.durable_object("NETWORK")?;
-    let stub = namespace.id_from_name(&network)?.get_stub()?;
+    let stub = network_stub(&env, &config, &network)?;
     let response = SendFuture::new(stub.fetch_with_request(forwarded)).await?;
     worker_to_axum(response).await
 }
@@ -352,6 +389,7 @@ const fn fallback_network(id: String) -> NetworkSnapshot {
 
 async fn object_snapshot(
     env: Env,
+    config: Config,
     network: String,
     timeout: Duration,
 ) -> Option<(Snapshot, bool, usize, usize)> {
@@ -360,8 +398,7 @@ async fn object_snapshot(
     let request =
         worker::Request::new_with_init("https://network-object/_facilitator/snapshot", &init)
             .ok()?;
-    let namespace = env.durable_object("NETWORK").ok()?;
-    let stub = namespace.id_from_name(&network).ok()?.get_stub().ok()?;
+    let stub = network_stub(&env, &config, &network).ok()?;
     let selected = SendFuture::new(async move {
         let fetch = stub.fetch_with_request(request);
         futures_util::pin_mut!(fetch);
@@ -401,17 +438,16 @@ async fn object_snapshot(
 
 struct EntryReady {
     env: Env,
+    config: Config,
     networks: Vec<String>,
     timeout: Duration,
 }
 
 impl EntryReady {
     async fn answer(&self) -> (ReadyStatus, serde_json::Value) {
-        let calls = self
-            .networks
-            .iter()
-            .cloned()
-            .map(|network| object_snapshot(self.env.clone(), network, self.timeout));
+        let calls = self.networks.iter().cloned().map(|network| {
+            object_snapshot(self.env.clone(), self.config.clone(), network, self.timeout)
+        });
         let answers = join_all(calls).await;
         let mut merged_networks = Vec::with_capacity(answers.len());
         let mut ledger = true;
@@ -445,6 +481,7 @@ impl ReadySource for EntryReady {
     fn readiness(&self) -> r402::core::BoxFuture<'_, (ReadyStatus, serde_json::Value)> {
         let this = Self {
             env: self.env.clone(),
+            config: self.config.clone(),
             networks: self.networks.clone(),
             timeout: self.timeout,
         };
@@ -462,6 +499,7 @@ fn build_router(env: &Env, config: &Config) -> axum::Router {
     let x402 = x402_router(env, config);
     let ready = Arc::new(EntryReady {
         env: env.clone(),
+        config: config.clone(),
         networks: config
             .network
             .iter()

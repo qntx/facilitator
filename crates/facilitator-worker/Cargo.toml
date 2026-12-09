@@ -26,6 +26,7 @@ axum                 = { workspace = true }
 tower                = { workspace = true }
 http                 = { workspace = true }
 serde_json           = { workspace = true }
+solana-address       = { workspace = true }
 wasm-bindgen         = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 js-sys               = { workspace = true }
@@ -33,12 +34,13 @@ web-sys              = { workspace = true, features = ["AbortSignal", "Headers",
 futures-channel      = { workspace = true }
 futures-executor     = { workspace = true, optional = true }
 futures-util         = { workspace = true }
+governor             = { workspace = true, default-features = false, features = ["no_std"] }
 metrics              = { workspace = true }
 tracing              = { workspace = true }
 tracing-subscriber   = { workspace = true }
 serde                = { workspace = true, optional = true }
 proptest             = { workspace = true, optional = true }
-r402                 = { workspace = true, features = ["facilitator", "axum", "evm-facilitator", "evm-rpc"] }
+r402                 = { workspace = true, features = ["facilitator", "axum", "evm-facilitator", "evm-rpc", "svm-facilitator", "svm-keypair", "svm-rpc"] }
 r402-ledger-sql      = { workspace = true }
 r402-testkit         = { workspace = true, optional = true }
 

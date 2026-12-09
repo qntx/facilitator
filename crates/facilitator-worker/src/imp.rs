@@ -14,5 +14,7 @@ pub(crate) mod network;
 pub(crate) mod observability;
 /// Workers implementations of the r402 runtime traits.
 pub(crate) mod runtime;
+/// The Durable Object ATA sponsorship budget store.
+pub(crate) mod sponsor;
 /// The Workers fetch implementation of the r402 transport.
 pub(crate) mod transport;

@@ -5,13 +5,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use facilitator_core::config::{Config, Ledger};
+use facilitator_core::config::{Config, Family, Ledger};
 use facilitator_core::http::{
     ClientAddr, ClientLimiter, HttpSettings, KeyLimiter, Product, ReadySource,
 };
 use facilitator_core::metrics::{self, LedgerErrorSource, MetricsObserver};
 use facilitator_core::ready::{Readiness, ReadyStatus};
 use facilitator_core::{rpc, signer, wiring};
+use governor::clock::Clock as _;
 use r402::core::settlement::SettlementLedger;
 use r402::core::time::Clock as _;
 use r402_ledger_sql::{InlineLedger, Ledger as SqlLedger};
@@ -24,7 +25,8 @@ use worker::{Env, State};
 use crate::imp::config::{WorkerSecretStore, load_config};
 use crate::imp::ledger::{DurableSql, SendDurableSql};
 use crate::imp::observability;
-use crate::imp::runtime::{JsClock, ObjectSpawn, runtime};
+use crate::imp::runtime::{JsClock, JsRateClock, ObjectSpawn, runtime};
+use crate::imp::sponsor::DurableSponsor;
 use crate::imp::transport::FetchTransport;
 
 const SWEEP_INTERVAL_SECONDS: u64 = 60;
@@ -41,11 +43,38 @@ impl ClientLimiter for AllowClients {
     }
 }
 
-struct AllowKeys;
+type ObjectRateLimiter =
+    governor::RateLimiter<governor::state::NotKeyed, governor::state::InMemoryState, JsRateClock>;
 
-impl KeyLimiter for AllowKeys {
-    fn check(&self, _key: usize) -> Result<(), std::time::Duration> {
-        Ok(())
+struct ObjectKeys {
+    limiters: Vec<ObjectRateLimiter>,
+}
+
+impl ObjectKeys {
+    fn new(settings: &HttpSettings) -> Self {
+        Self {
+            limiters: settings
+                .keys
+                .iter()
+                .map(|key| {
+                    governor::RateLimiter::direct_with_clock(
+                        governor::Quota::per_minute(key.rate),
+                        JsRateClock,
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+impl KeyLimiter for ObjectKeys {
+    fn check(&self, key: usize) -> Result<(), std::time::Duration> {
+        let Some(limiter) = self.limiters.get(key) else {
+            return Err(std::time::Duration::from_secs(1));
+        };
+        limiter
+            .check()
+            .map_err(|negative| negative.wait_time_from(JsRateClock.now()))
     }
 }
 
@@ -126,6 +155,28 @@ fn build_object(state: &Rc<State>, env: &Env) -> Result<Built, String> {
         .map_err(|error| format!("ledger open: {error}"))?;
     let ledger = Arc::new(InlineLedger::new(opened));
     let ledger_service: Arc<dyn SettlementLedger> = Arc::<ObjectLedger>::clone(&ledger);
+    let is_svm = config
+        .network
+        .first()
+        .is_some_and(|network| matches!(network.family, Family::Svm(_)));
+    let sponsor = if is_svm {
+        config
+            .limits
+            .svm
+            .ata_sponsorship
+            .as_ref()
+            .map(|sponsorship| {
+                DurableSponsor::open(&state.storage(), sponsorship.max_per_payer_per_day)
+                    .map(|store| {
+                        let budget: Arc<dyn r402::svm::sponsor::SponsorBudget> = Arc::new(store);
+                        budget
+                    })
+                    .map_err(|error| format!("sponsorship store: {error}"))
+            })
+            .transpose()?
+    } else {
+        None
+    };
     let spawn: Arc<dyn r402::core::settle::Spawn> = Arc::new(ObjectSpawn::new(Rc::clone(state)));
     let transport: Arc<dyn r402::transport::HttpTransport> = Arc::new(FetchTransport);
     let wired = wiring::build(
@@ -136,14 +187,14 @@ fn build_object(state: &Rc<State>, env: &Env) -> Result<Built, String> {
             runtime: runtime(spawn),
             transport,
             ledger: Arc::clone(&ledger_service),
-            sponsor: None,
+            sponsor,
             observer: Arc::new(MetricsObserver),
         },
     )
     .map_err(|error| error.to_string())?;
-    worker::console_log!("per-key rate limits are not enforced by this edition yet");
     let settings = HttpSettings::from(&config);
-    let product = Product::new(settings, Arc::new(AllowClients), Arc::new(AllowKeys));
+    let keys = Arc::new(ObjectKeys::new(&settings));
+    let product = Product::new(settings, Arc::new(AllowClients), keys);
     let x402 = r402::facilitator::router(
         wired.facilitator.clone(),
         r402::facilitator::RouterConfig {

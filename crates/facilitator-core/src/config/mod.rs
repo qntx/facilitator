@@ -739,9 +739,9 @@ pub fn load_str(text: &str, path: &Path, env: &dyn Env, mode: Mode) -> Result<Co
         source.resolve_paths(base);
     }
     if let Some(sponsorship) = &mut config.limits.svm.ata_sponsorship
-        && let Some(path) = &mut sponsorship.path
+        && let Some(store_path) = &mut sponsorship.path
     {
-        resolve_path(path, base);
+        resolve_path(store_path, base);
     }
     for network in &mut config.network {
         for rpc in &mut network.rpc {

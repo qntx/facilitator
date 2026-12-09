@@ -15,6 +15,18 @@ impl r402::core::time::Clock for JsClock {
     }
 }
 
+/// A governor clock reading workerd's current Unix time in nanoseconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct JsRateClock;
+
+impl governor::clock::Clock for JsRateClock {
+    type Instant = governor::nanos::Nanos;
+
+    fn now(&self) -> Self::Instant {
+        governor::nanos::Nanos::from(Date::now().as_millis().saturating_mul(1_000_000))
+    }
+}
+
 /// A sleeper backed by workerd's `Delay` API.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct WorkerSleeper;
