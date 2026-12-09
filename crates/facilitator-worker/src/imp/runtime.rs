@@ -27,6 +27,18 @@ impl r402::core::time::Sleeper for WorkerSleeper {
     }
 }
 
+/// A spawn implementation scheduling entry background work on the isolate-local executor.
+#[cfg(not(feature = "ledger-contract"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EntrySpawn;
+
+#[cfg(not(feature = "ledger-contract"))]
+impl r402::core::settle::Spawn for EntrySpawn {
+    fn spawn(&self, task: r402::core::BoxFuture<'static, ()>) {
+        wasm_bindgen_futures::spawn_local(task);
+    }
+}
+
 /// A spawn implementation scheduling background work with `wait_until`.
 #[derive(Debug)]
 pub(crate) struct ObjectSpawn {

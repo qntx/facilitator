@@ -23,6 +23,7 @@ use worker::{Env, State};
 
 use crate::imp::config::{WorkerSecretStore, load_config};
 use crate::imp::ledger::{DurableSql, SendDurableSql};
+use crate::imp::observability;
 use crate::imp::runtime::{JsClock, ObjectSpawn, runtime};
 use crate::imp::transport::FetchTransport;
 
@@ -173,9 +174,14 @@ fn configuration_response() -> worker::Result<web_sys::Response> {
 
 async fn snapshot_response_async(built: &BuiltParts) -> worker::Result<web_sys::Response> {
     let snapshot = built.readiness.snapshot().await;
+    let in_flight = built.facilitator.in_flight();
     Ok(worker::Response::from_json(&serde_json::json!({
         "snapshot": snapshot,
         "accepting": built.facilitator.is_accepting(),
+        "in_flight": {
+            "verify": in_flight.verify,
+            "settle": in_flight.settle,
+        },
     }))?
     .into())
 }
@@ -276,6 +282,7 @@ impl NetworkObject {
     #[must_use]
     #[wasm_bindgen(constructor)]
     pub fn new(state: worker::worker_sys::DurableObjectState, env: Env) -> Self {
+        observability::initialise(&env);
         Self {
             state: SendWrapper::new(Rc::new(State::from(state))),
             env,

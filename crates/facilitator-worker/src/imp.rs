@@ -10,6 +10,8 @@ pub(crate) mod entry;
 pub(crate) mod ledger;
 /// The network Durable Object.
 pub(crate) mod network;
+/// JSON tracing, metrics logs and Analytics Engine export.
+pub(crate) mod observability;
 /// Workers implementations of the r402 runtime traits.
 pub(crate) mod runtime;
 /// The Workers fetch implementation of the r402 transport.
