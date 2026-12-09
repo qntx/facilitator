@@ -1,0 +1,5 @@
+route_regex	client_regex	server_regex	class	reason
+^/exact/evm/permit2	.*	.*	local-chain	canonical Permit2, x402 permit2 proxy and Base Sepolia tokens absent on fresh anvil; upstream e2e/scripts/permit2-approval.ts reads hard-coded tokens before filtering (L39-61, L134-149)
+^/exact/svm	.*	^go/	upstream	Go SVM exact server resolves a default asset before an explicit price (go/mechanisms/svm/exact/server/scheme.go L114-123); only public Solana networks have one
+^/exact/svm/splits$	.*	.*	capability	product advertises no split capability (r402 Policy::max_splits = 0, no splits limit in the product schema); servers refuse split routes
+^/exact/svm	.*	.*	upstream	SDK SVM clients accept only public Solana CAIP-2 ids (typescript mechanisms/svm constants.ts L127-141, go mechanisms/svm utils.go L28-34, python x402/mechanisms/svm/utils.py L96-106); spec v2 11.1 allows any CAIP-2

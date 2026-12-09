@@ -27,6 +27,21 @@ export E2E_SETUP_FACILITATORS=false
 export TURBO_CONCURRENCY=4
 export GOTOOLCHAIN=auto
 
+existing_no_proxy="${NO_PROXY:-}"
+if [ -n "${no_proxy:-}" ] && [ "${no_proxy}" != "$existing_no_proxy" ]; then
+  if [ -n "$existing_no_proxy" ]; then
+    existing_no_proxy="$existing_no_proxy,$no_proxy"
+  else
+    existing_no_proxy="$no_proxy"
+  fi
+fi
+loopback_no_proxy="localhost,127.0.0.1,::1"
+if [ -n "$existing_no_proxy" ]; then
+  loopback_no_proxy="$existing_no_proxy,$loopback_no_proxy"
+fi
+export NO_PROXY="$loopback_no_proxy"
+export no_proxy="$loopback_no_proxy"
+
 mkdir -p "$CACHE" "$LOG_DIR" "$GOCACHE" "$GOMODCACHE" "$UV_CACHE_DIR" "$UV_TOOL_DIR" "$UV_TOOL_BIN_DIR" "$UV_PYTHON_INSTALL_DIR"
 cd "$ROOT"
 
@@ -265,7 +280,7 @@ if expectations_path.exists():
         if len(parts) != 5:
             raise SystemExit(f'{expectations_path}:{line_number}: expected five TSV columns')
         route_re, client_re, server_re, klass, reason = parts
-        if klass not in {'local-chain', 'upstream', 'environment'}:
+        if klass not in {'local-chain', 'upstream', 'environment', 'capability'}:
             raise SystemExit(f'{expectations_path}:{line_number}: invalid class: {klass}')
         try:
             compiled = tuple(re.compile(pattern) for pattern in (route_re, client_re, server_re))
@@ -276,13 +291,18 @@ if expectations_path.exists():
 def clean(value):
     return re.sub(r'\s+', ' ', str(value or '')).strip()
 
+def expectation_route(route):
+    if route.startswith('/api/') and route.endswith('/withx402'):
+        return '/' + route[len('/api/'):-len('/withx402')]
+    return route
+
 def expectation_for(item):
-    route = str(item.get('endpoint', ''))
+    route = expectation_route(str(item.get('endpoint', '')))
     client = str(item.get('client', ''))
     server = str(item.get('server', ''))
     for compiled, klass, reason in expectations:
         route_re, client_re, server_re = compiled
-        if route_re.fullmatch(route) and client_re.fullmatch(client) and server_re.fullmatch(server):
+        if route_re.search(route) and client_re.search(client) and server_re.search(server):
             return klass, reason
     return None, ''
 
