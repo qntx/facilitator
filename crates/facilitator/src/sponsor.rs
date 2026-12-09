@@ -10,9 +10,9 @@ use r402::core::error::Fault;
 use r402::core::network::Network;
 use r402::core::time::Clock;
 use r402_ledger_sql::{Access, Connection, StorageFault, Value};
-use rusqlite::{ErrorCode, MAIN_DB, OpenFlags, params_from_iter};
+use rusqlite::{ErrorCode, MAIN_DB, params_from_iter};
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
 const fn fault(error: &rusqlite::Error) -> StorageFault {
     match error {
@@ -127,9 +127,30 @@ pub struct SponsorStore {
     limits: facilitator_core::sponsor::SponsorLimits,
 }
 
+#[derive(Clone, Copy)]
+struct StoreLimits {
+    per_payer: u32,
+    payers_per_day: u32,
+}
+
+impl std::fmt::Debug for StoreLimits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreLimits")
+            .field("per_payer", &self.per_payer)
+            .field("payers_per_day", &self.payers_per_day)
+            .finish()
+    }
+}
+
 impl std::fmt::Debug for SponsorStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SponsorStore").finish_non_exhaustive()
+        let limits = StoreLimits {
+            per_payer: self.limits.per_payer,
+            payers_per_day: self.limits.payers_per_day,
+        };
+        f.debug_struct("SponsorStore")
+            .field("limits", &limits)
+            .finish_non_exhaustive()
     }
 }
 
@@ -148,25 +169,25 @@ impl SponsorStore {
             per_payer: max_per_payer_per_day.get(),
             payers_per_day: MAX_PAYERS_PER_DAY,
         };
-        let conn = rusqlite::Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_URI,
-        )
-        .map_err(|_| SponsorStoreError::Open)?;
-        conn.busy_timeout(BUSY_TIMEOUT)
-            .map_err(|_| SponsorStoreError::Open)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|_| SponsorStoreError::Open)?;
-        conn.pragma_update(None, "synchronous", "FULL")
-            .map_err(|_| SponsorStoreError::Open)?;
+        let conn = rusqlite::Connection::open(path).map_err(|_| SponsorStoreError::Open)?;
         if conn
             .is_readonly(MAIN_DB)
             .map_err(|_| SponsorStoreError::Open)?
         {
             return Err(SponsorStoreError::Open);
         }
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .map_err(|_| SponsorStoreError::Open)?;
+        let mode: String = conn
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+            .map_err(|_| SponsorStoreError::Open)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(SponsorStoreError::Open);
+        }
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(|_| SponsorStoreError::Open)?;
+        conn.pragma_update(None, "fullfsync", "ON")
+            .map_err(|_| SponsorStoreError::Open)?;
         let mut connection = NativeConnection { conn };
         facilitator_core::sponsor::initialise(&mut connection)?;
         Ok(Self {
