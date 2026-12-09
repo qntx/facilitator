@@ -10,6 +10,7 @@ struct config::AuthKey — One bearer credential digest and its scope.
 struct config::Config — The full configuration document.
 enum config::ConfigError — Why configuration loading or validation failed.
 struct config::Cors — CORS settings.
+enum config::Edition — Product edition whose validation rules apply.
 struct config::EvmConfig — EVM network configuration.
 enum config::Family — Family-specific network configuration.
 struct config::KeyId — A validated authentication key identifier.

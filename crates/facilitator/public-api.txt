@@ -2,6 +2,8 @@ module cli — Command-line parsing and execution.
 struct cli::Cli — The facilitator command-line interface.
 enum cli::CliError — Why command execution failed.
 enum cli::Command — Facilitator commands.
+enum cli::EditionArg — Product edition selected for validation.
+function cli::parse — Parses the process command line, applying cross-flag usage rules.
 function cli::run — Executes the parsed command.
 module config — Native configuration-file loading.
 function config::load — Loads and validates configuration from `path`.
