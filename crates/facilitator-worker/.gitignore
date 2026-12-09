@@ -1,0 +1,6 @@
+build/
+node_modules/
+.wrangler/
+.dev.vars
+wrangler-dev.toml
+wrangler-smoke.toml

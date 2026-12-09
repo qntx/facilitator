@@ -1,0 +1,78 @@
+name = "facilitator"
+main = "build/index.js"
+compatibility_date = "2026-11-17"
+
+[build]
+command = "cargo install -q worker-build --locked --version 0.9.0 && worker-build --release"
+
+[durable_objects]
+bindings = [{ name = "NETWORK", class_name = "NetworkObject" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["NetworkObject"]
+
+[[ratelimits]]
+name = "CLIENT_LIMITER"
+namespace_id = "1001"
+simple = { limit = 1200, period = 60 }
+
+[[analytics_engine_datasets]]
+binding = "FACILITATOR_METRICS"
+dataset = "facilitator_metrics"
+
+[vars]
+FACILITATOR_CONFIG = """
+[server]
+listen = "127.0.0.1:8402"
+metrics_listen = "127.0.0.1:9402"
+request_timeout = "25s"
+
+[settle]
+timeout = "20s"
+backoff_initial = "500ms"
+backoff_max = "4s"
+max_in_flight = 256
+shutdown_grace = "25s"
+
+[ledger]
+backend = "durable_object"
+capacity = 100000
+
+[auth]
+required = true
+allow_anonymous = false
+
+[[auth.key]]
+id = "example"
+sha256 = "e5aaf2cf21417eb9b772bf0286837d5c3fa50bed2c94b47c26f6a141efaf55af"
+networks = ["eip155:31337"]
+rate = 600
+enabled = true
+
+[limits]
+ip_rate = 1200
+ip_prefix_v4 = 32
+ip_prefix_v6 = 64
+max_clients = 65536
+trusted_proxy_hops = 0
+
+[signer.evm-hot]
+kind = "env"
+var = "EVM_SIGNER_KEY"
+
+[[network]]
+id = "eip155:31337"
+schemes = ["exact"]
+signers = ["evm-hot"]
+rpc = [{ url_env = "EVM_RPC_URL" }]
+rpc_timeout = "2s"
+
+[network.evm]
+confirmations = 1
+legacy = false
+max_fee_per_gas = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap = 2000000
+min_native_balance = "1"
+"""
