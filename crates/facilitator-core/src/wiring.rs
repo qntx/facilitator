@@ -153,7 +153,7 @@ pub fn build(
                     endpoints,
                     &services.transport,
                     signers,
-                    Arc::clone(&sleeper),
+                    &sleeper,
                 )?;
                 probes.push(Arc::new(built.probe));
                 built.mechanism
@@ -167,7 +167,7 @@ pub fn build(
                     &services.transport,
                     signers,
                     Arc::clone(&clock),
-                    Arc::clone(&sleeper),
+                    &sleeper,
                     services.sponsor.clone(),
                 )?;
                 probes.push(Arc::new(built.probe));
@@ -194,14 +194,14 @@ fn build_evm(
     endpoints: Vec<Endpoint>,
     transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
-    sleeper: Arc<dyn r402::core::time::Sleeper>,
+    sleeper: &Arc<dyn r402::core::time::Sleeper>,
 ) -> Result<EvmBuild, WiringError> {
     let main = Arc::new(
         r402::evm::rpc::RpcProvider::new(
             &network.id,
             endpoints.clone(),
             Arc::clone(transport),
-            evm_rpc_config(network.rpc_timeout, Arc::clone(&sleeper)),
+            evm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
@@ -212,7 +212,7 @@ fn build_evm(
                 &network.id,
                 vec![endpoint],
                 Arc::clone(transport),
-                evm_rpc_config(network.rpc_timeout, Arc::clone(&sleeper)),
+                evm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
             )
             .map_err(|_| WiringError::Probe {
                 index,
@@ -304,7 +304,7 @@ fn build_svm(
     transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
     clock: Arc<dyn r402::core::time::Clock>,
-    sleeper: Arc<dyn r402::core::time::Sleeper>,
+    sleeper: &Arc<dyn r402::core::time::Sleeper>,
     sponsorship: Option<Arc<dyn r402::svm::sponsor::SponsorBudget>>,
 ) -> Result<SvmBuild, WiringError> {
     let mut signers: Vec<Arc<dyn r402::svm::signer::Signer>> = Vec::new();
@@ -324,7 +324,7 @@ fn build_svm(
             &network.id,
             endpoints.clone(),
             Arc::clone(transport),
-            svm_rpc_config(network.rpc_timeout, Arc::clone(&sleeper)),
+            svm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
@@ -365,7 +365,7 @@ fn build_svm(
                 &network.id,
                 vec![endpoint],
                 Arc::clone(transport),
-                svm_rpc_config(network.rpc_timeout, Arc::clone(&sleeper)),
+                svm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
             )
             .map_err(|_| WiringError::Probe {
                 index,

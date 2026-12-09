@@ -85,7 +85,6 @@ impl KeyLimiter for GovernorKeyLimiter {
 }
 
 /// Builds the native product HTTP router.
-#[must_use]
 pub fn router(
     facilitator: Facilitator,
     settings: HttpSettings,

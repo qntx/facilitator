@@ -89,8 +89,7 @@ pub fn initialise<C: Connection>(conn: &mut C) -> Result<(), SponsorStoreError> 
     });
     match valid {
         Ok(true) => Ok(()),
-        Ok(false) => Err(SponsorStoreError::Schema),
-        Err(_) => Err(SponsorStoreError::Schema),
+        Ok(false) | Err(_) => Err(SponsorStoreError::Schema),
     }
 }
 
@@ -175,11 +174,11 @@ pub fn charge<C: Connection>(
             return Ok(false);
         }
         if used.is_none() {
-            let rows = conn.query(
+            let payer_rows = conn.query(
                 "SELECT CAST(COUNT(*) AS TEXT) FROM charges WHERE day = ?",
                 &[Value::Integer(day)],
             )?;
-            let count = rows
+            let count = payer_rows
                 .first()
                 .map(|row| parse_i64(first_text(row)))
                 .transpose()?

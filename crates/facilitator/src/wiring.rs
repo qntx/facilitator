@@ -165,7 +165,7 @@ fn build_ledger(
                 SqliteLedger::open(path, options, clock)
                     .map_err(|source| WiringError::LedgerOpen { source })?,
             );
-            Ok((ledger.clone(), Some(ledger)))
+            Ok((Arc::<SqliteLedger>::clone(&ledger), Some(ledger)))
         }
     }
 }

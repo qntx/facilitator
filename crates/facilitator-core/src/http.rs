@@ -93,7 +93,10 @@ impl From<&Config> for HttpSettings {
 
 /// A bounded per-client-prefix admission check supplied by the edition.
 pub trait ClientLimiter: Send + Sync {
-    /// Checks one client prefix. The error is the wait before retrying.
+    /// Checks one client prefix.
+    ///
+    /// # Errors
+    /// Returns the wait before retrying when admission is refused.
     fn check(&self, client: IpAddr) -> Result<(), Duration>;
 
     /// Whether the admission table currently holds no capacity for a new client.
@@ -102,7 +105,10 @@ pub trait ClientLimiter: Send + Sync {
 
 /// A bounded per-key admission check supplied by the edition.
 pub trait KeyLimiter: Send + Sync {
-    /// Checks one configured key. The error is the wait before retrying.
+    /// Checks one configured key.
+    ///
+    /// # Errors
+    /// Returns the wait before retrying when admission is refused.
     fn check(&self) -> Result<(), Duration>;
 }
 
@@ -230,7 +236,7 @@ pub fn router(
         .route(
             "/readyz",
             axum::routing::get(move || {
-                let readiness = readiness.clone();
+                let readiness = Arc::<dyn ReadySource>::clone(&readiness);
                 let ready_engine = ready_engine.clone();
                 async move {
                     let snapshot = readiness.snapshot();
