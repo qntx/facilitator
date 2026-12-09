@@ -1,0 +1,20 @@
+[package]
+name                   = "facilitator-core"
+description.workspace  = true
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+keywords.workspace     = true
+categories.workspace   = true
+readme.workspace       = true
+publish                = false
+
+[lib]
+name = "facilitator_core"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
