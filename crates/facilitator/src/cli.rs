@@ -3,7 +3,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use facilitator_core::config::{Config, Edition, Mode};
 use facilitator_core::rpc::{self, NetworkRpc, RpcLoadError};
 use facilitator_core::signer::{self, SignerError, Signers};
@@ -103,6 +104,28 @@ pub enum CliError {
     /// Writing the human-readable check summary failed.
     #[error("failed to write check summary: {0}")]
     Output(#[from] std::io::Error),
+}
+
+/// Parses the process command line, applying cross-flag usage rules.
+#[must_use]
+pub fn parse() -> Cli {
+    let cli = Cli::parse();
+    if matches!(
+        cli.command,
+        Command::Check {
+            probe: true,
+            edition: EditionArg::Workers,
+            ..
+        }
+    ) {
+        Cli::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                "--probe cannot be used with --edition workers",
+            )
+            .exit();
+    }
+    cli
 }
 
 /// Executes the parsed command.

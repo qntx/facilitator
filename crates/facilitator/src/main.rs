@@ -4,13 +4,12 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
-use facilitator::cli::{self, Cli};
+use facilitator::cli;
 use facilitator::lifecycle::Exit;
 
 fn main() -> ExitCode {
     facilitator::telemetry::install();
-    let cli = Cli::parse();
+    let cli = cli::parse();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
