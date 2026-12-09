@@ -9,14 +9,12 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-r402 = { workspace = true, features = ["http-client", "http-server", "runtime", "transport-reqwest", "evm-client", "evm-server", "evm-local-signer"] }
+r402 = { workspace = true, features = ["client", "runtime", "evm-client", "evm-local-signer"] }
 alloy-primitives = { workspace = true }
 alloy-sol-types = { workspace = true }
-hex = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
-sha2 = { workspace = true }
 
 
 [lints]

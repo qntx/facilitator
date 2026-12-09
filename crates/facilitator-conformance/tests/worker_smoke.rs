@@ -1,7 +1,6 @@
 //! Black-box smoke test for the Workers edition on one local EVM chain.
 
 #![allow(
-    dead_code,
     clippy::print_stdout,
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,10 +10,7 @@
     clippy::too_many_lines,
     clippy::items_after_statements,
     clippy::tests_outside_test_module,
-    clippy::struct_excessive_bools,
     clippy::excessive_nesting,
-    unreachable_pub,
-    missing_docs,
     reason = "conformance chain tests use concise panic-driven fixtures and evidence output"
 )]
 
@@ -23,38 +19,17 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use alloy_primitives::{Address, U256, hex, keccak256};
+use alloy_sol_types::SolValue as _;
 use r402::client::Client;
 use r402::core::amount::Amount;
 use r402::core::mechanism::ClientMechanism;
 use r402::core::version::X402Version;
 use r402::core::wire::{PaymentRequest, PaymentRequired, PaymentRequirements, ResourceInfo};
-use r402::evm::client::{ExactEvmClient, LocalSigner};
+use r402::evm::client::{ExactEvmClient, LocalSigner, Signer as _};
 use r402::evm::entropy::OsEntropy;
 use r402::http::runtime::SystemClock;
 use serde_json::{Value, json};
-
-const EVM_API_PORT: u16 = 18_650;
-const EVM_METRICS_PORT: u16 = 18_651;
-const EVM_SELLER_PORT: u16 = 18_652;
-
-fn write_file_mode(path: &Path, text: &str, mode: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
-fn sha256_hex(text: &str) -> String {
-    use sha2::Digest as _;
-    hex::encode(sha2::Sha256::digest(text.as_bytes()))
-}
-
-#[path = "../../facilitator/tests/process/evm.rs"]
-mod evm;
-
-use evm::{AMOUNT, EvmChain, token_balance};
 
 const ANVIL_PORT: u16 = 18_630;
 const WORKER_PORT: u16 = 18_631;
@@ -62,6 +37,21 @@ const INSPECTOR_PORT: u16 = 18_632;
 const SNAPSHOT_PORT: u16 = 18_633;
 const SNAPSHOT_INSPECTOR_PORT: u16 = 18_636;
 const TOKEN: &str = "process-main-token";
+const AMOUNT: u128 = 1_000;
+const CHAIN_ID: u64 = 31_337;
+const DEPLOYER: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+
+fn key(number: u8) -> String {
+    format!("{number:064x}")
+}
+
+fn signer(number: u8) -> LocalSigner {
+    LocalSigner::from_hex(&key(number)).unwrap()
+}
+
+fn address(number: u8) -> Address {
+    signer(number).address()
+}
 
 struct ChildKill {
     child: Child,
@@ -100,6 +90,189 @@ fn spawn(command: &mut Command, wrangler: bool) -> ChildKill {
     }
 }
 
+async fn rpc(url: &str, method: &str, params: Value) -> Value {
+    let response: Value = reqwest::Client::builder()
+        .http1_only()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(url)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    if let Some(error) = response.get("error") {
+        panic!("{method} failed: {error}");
+    }
+    response.get("result").cloned().unwrap_or(Value::Null)
+}
+
+fn selector(signature: &str) -> [u8; 4] {
+    keccak256(signature.as_bytes())[..4].try_into().unwrap()
+}
+
+fn call_data(signature: &str, encoded_args: &[u8]) -> Vec<u8> {
+    let mut out = selector(signature).to_vec();
+    out.extend_from_slice(encoded_args);
+    out
+}
+
+async fn send_transaction(
+    url: &str,
+    from: Address,
+    to: Option<Address>,
+    data: &[u8],
+    gas: u64,
+) -> String {
+    let mut tx = json!({
+        "from": from.to_string(),
+        "data": format!("0x{}", hex::encode(data)),
+        "gas": format!("0x{gas:x}"),
+    });
+    if let Some(to) = to {
+        tx.as_object_mut()
+            .unwrap()
+            .insert("to".to_owned(), Value::String(to.to_string()));
+    }
+    rpc(url, "eth_sendTransaction", json!([tx]))
+        .await
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn receipt(url: &str, hash: &str) -> Value {
+    rpc(url, "eth_getTransactionReceipt", json!([hash])).await
+}
+
+async fn wait_receipt(url: &str, hash: &str) -> Value {
+    for _ in 0..160 {
+        let receipt = receipt(url, hash).await;
+        if !receipt.is_null() {
+            return receipt;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("transaction {hash} was not mined")
+}
+
+async fn eth_call(url: &str, token: Address, data: &[u8]) -> Vec<u8> {
+    let result = rpc(
+        url,
+        "eth_call",
+        json!([{"to": token.to_string(), "data": format!("0x{}", hex::encode(data))}, "latest"]),
+    )
+    .await;
+    hex::decode(result.as_str().unwrap().strip_prefix("0x").unwrap()).unwrap()
+}
+
+fn word_u128(output: &[u8]) -> u128 {
+    assert_eq!(output.len(), 32);
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&output[16..]);
+    u128::from_be_bytes(bytes)
+}
+
+async fn token_balance(url: &str, token: Address, owner: Address) -> u128 {
+    let data = call_data("balanceOf(address)", &(owner,).abi_encode_params());
+    word_u128(&eth_call(url, token, &data).await)
+}
+
+async fn set_balance(url: &str, address: Address, wei: u128) {
+    rpc(
+        url,
+        "anvil_setBalance",
+        json!([address.to_string(), format!("0x{wei:x}")]),
+    )
+    .await;
+}
+
+struct Chain {
+    _anvil: ChildKill,
+    url: String,
+    token: Address,
+    facilitator_key: String,
+    buyer_key: String,
+    buyer_address: Address,
+    merchant_address: Address,
+}
+
+async fn start_chain(root: &Path) -> Chain {
+    let mut command = Command::new("anvil");
+    command.args([
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &ANVIL_PORT.to_string(),
+        "--chain-id",
+        &CHAIN_ID.to_string(),
+        "--silent",
+    ]);
+    let anvil = spawn(&mut command, false);
+    let url = format!("http://127.0.0.1:{ANVIL_PORT}");
+    for _ in 0..160 {
+        if reqwest::Client::builder()
+            .http1_only()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(&url)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}))
+            .send()
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let facilitator_key = key(1);
+    let buyer_key = key(2);
+    let facilitator_address = address(1);
+    let buyer_address = address(2);
+    let merchant_address = address(3);
+    set_balance(&url, facilitator_address, 100_000_000_000_000_000_000).await;
+    set_balance(&url, buyer_address, 1_000_000_000_000_000_000).await;
+    let artifact = root.join("crates/facilitator/tests/fixtures/TestUSDC.hex");
+    let mut creation = hex::decode(std::fs::read_to_string(artifact).unwrap().trim()).unwrap();
+    creation.extend_from_slice(&("USDC".to_owned(), "2".to_owned()).abi_encode_params());
+    let deployer: Address = DEPLOYER.parse().unwrap();
+    let deploy_hash = send_transaction(&url, deployer, None, &creation, 8_000_000).await;
+    let deploy_receipt = wait_receipt(&url, &deploy_hash).await;
+    assert_eq!(
+        deploy_receipt.get("status").and_then(Value::as_str),
+        Some("0x1")
+    );
+    let token = deploy_receipt
+        .get("contractAddress")
+        .and_then(Value::as_str)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mint = call_data(
+        "mint(address,uint256)",
+        &(buyer_address, U256::from(1_000_000_u64)).abi_encode_params(),
+    );
+    let mint_hash = send_transaction(&url, deployer, Some(token), &mint, 200_000).await;
+    let mint_receipt = wait_receipt(&url, &mint_hash).await;
+    assert_eq!(
+        mint_receipt.get("status").and_then(Value::as_str),
+        Some("0x1")
+    );
+    Chain {
+        _anvil: anvil,
+        url,
+        token,
+        facilitator_key,
+        buyer_key,
+        buyer_address,
+        merchant_address,
+    }
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -135,12 +308,12 @@ bindings = [{ name = "NETWORK", class_name = "NetworkObject", script_name = "fac
     probe
 }
 
-fn write_dev_vars(worker: &Path, chain: &EvmChain) {
+fn write_dev_vars(worker: &Path, chain: &Chain) {
     std::fs::write(
         worker.join(".dev.vars"),
         format!(
             "EVM_SIGNER_KEY={}\nEVM_RPC_URL={}\n",
-            chain.facilitator_key, chain.anvil.url
+            chain.facilitator_key, chain.url
         ),
     )
     .unwrap();
@@ -161,7 +334,7 @@ async fn wait_worker(client: &reqwest::Client) {
     panic!("worker did not become ready")
 }
 
-async fn smoke_payment(chain: &EvmChain) -> PaymentRequest {
+async fn smoke_payment(chain: &Chain) -> PaymentRequest {
     let buyer_signer = LocalSigner::from_hex(&chain.buyer_key).unwrap();
     let mechanism: Arc<dyn ClientMechanism> =
         Arc::new(ExactEvmClient::new(buyer_signer, OsEntropy));
@@ -231,9 +404,7 @@ async fn worker_smoke_end_to_end() {
     let out = root.join("target/worker-smoke");
     std::fs::create_dir_all(&out).unwrap();
 
-    let Some(chain) = EvmChain::start(ANVIL_PORT).await else {
-        panic!("anvil did not start")
-    };
+    let chain = start_chain(&root).await;
 
     let build = Command::new("worker-build")
         .args(["--release", "crates/facilitator-worker"])
@@ -329,8 +500,8 @@ async fn worker_smoke_end_to_end() {
 
     let payment = smoke_payment(&chain).await;
     let body = serde_json::to_vec(&payment).unwrap();
-    let buyer_before = token_balance(&chain.anvil, chain.token, chain.buyer_address).await;
-    let merchant_before = token_balance(&chain.anvil, chain.token, chain.merchant_address).await;
+    let buyer_before = token_balance(&chain.url, chain.token, chain.buyer_address).await;
+    let merchant_before = token_balance(&chain.url, chain.token, chain.merchant_address).await;
 
     let verify = post(&client, "/verify", body.clone(), true).await;
     let verify_status = verify.status();
@@ -356,13 +527,13 @@ async fn worker_smoke_end_to_end() {
         .and_then(Value::as_str)
         .unwrap()
         .to_owned();
-    let mut chain_receipt = chain.anvil.receipt(&tx).await;
+    let mut chain_receipt = receipt(&chain.url, &tx).await;
     for _ in 0..160 {
         if !chain_receipt.is_null() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
-        chain_receipt = chain.anvil.receipt(&tx).await;
+        chain_receipt = receipt(&chain.url, &tx).await;
     }
     assert_eq!(
         chain_receipt.get("status").and_then(Value::as_str),
@@ -389,8 +560,8 @@ async fn worker_smoke_end_to_end() {
         "{duplicate_body}"
     );
 
-    let buyer_after = token_balance(&chain.anvil, chain.token, chain.buyer_address).await;
-    let merchant_after = token_balance(&chain.anvil, chain.token, chain.merchant_address).await;
+    let buyer_after = token_balance(&chain.url, chain.token, chain.buyer_address).await;
+    let merchant_after = token_balance(&chain.url, chain.token, chain.merchant_address).await;
     assert_eq!(buyer_before - buyer_after, AMOUNT);
     assert_eq!(merchant_after - merchant_before, AMOUNT);
 

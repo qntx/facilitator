@@ -1734,11 +1734,9 @@ version = "1.0.0-alpha.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
- "hex",
  "r402",
  "reqwest",
  "serde_json",
- "sha2 0.11.3",
  "tokio",
 ]
 
