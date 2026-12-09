@@ -1703,11 +1703,13 @@ dependencies = [
  "axum",
  "bs58",
  "clap",
+ "facilitator-core",
  "governor",
  "hex",
  "metrics",
  "metrics-exporter-prometheus",
  "r402",
+ "r402-ledger-sql",
  "r402-testkit",
  "reqwest",
  "rusqlite",
@@ -1732,6 +1734,27 @@ dependencies = [
 [[package]]
 name = "facilitator-core"
 version = "1.0.0-alpha.0"
+dependencies = [
+ "alloy-primitives",
+ "axum",
+ "bs58",
+ "futures-util",
+ "hex",
+ "metrics",
+ "r402",
+ "r402-ledger-sql",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "solana-address",
+ "subtle",
+ "thiserror",
+ "toml",
+ "tower-http",
+ "tracing",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "facilitator-worker"
