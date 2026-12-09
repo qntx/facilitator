@@ -1731,6 +1731,16 @@ dependencies = [
 [[package]]
 name = "facilitator-conformance"
 version = "1.0.0-alpha.0"
+dependencies = [
+ "alloy-primitives",
+ "alloy-sol-types",
+ "hex",
+ "r402",
+ "reqwest",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+]
 
 [[package]]
 name = "facilitator-core"
@@ -1762,18 +1772,23 @@ dependencies = [
 name = "facilitator-worker"
 version = "1.0.0-alpha.0"
 dependencies = [
+ "axum",
+ "facilitator-core",
  "futures-channel",
  "futures-executor",
  "futures-util",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
+ "http",
  "js-sys",
  "proptest",
  "r402",
  "r402-ledger-sql",
  "r402-testkit",
  "serde",
+ "serde_json",
+ "tower",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
