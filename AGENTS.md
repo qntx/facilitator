@@ -28,10 +28,33 @@ It runs, in CI order: `fmt-check`, `taplo`, `lint`, `wasm`, `test`,
 `.github/nightly-toolchain` is bumped by a maintainer pull request that
 also fixes any new lints.
 
+## Commands
+
+Black-box conformance suite (same cases against the native and Workers
+editions):
+
+```bash
+crates/facilitator-conformance/run.sh native
+crates/facilitator-conformance/run.sh worker
+```
+
+Durable Object ledger contract suite:
+
+```bash
+crates/facilitator-conformance/ledger-contract.sh target/ledger-contract-local
+```
+
+The Workers runs need Node 22, `worker-build` 0.9.0 and wrangler 4.164.0
+through `npx`. Build Workers release output with
+`CARGO_PROFILE_RELEASE_STRIP=debuginfo` so the wasm `target_features`
+section survives stripping; `run.sh worker` already does this.
+
 ## Deviations from the product design
 
 - Process-level chain tests live in `crates/facilitator/tests/` because they
   need `CARGO_BIN_EXE_facilitator`.
+- Edition differences are documented in the `facilitator-worker` crate doc
+  and generated README rather than duplicated here.
 - `[[network]].rpc` entries have no `weight`: r402 provides ordered failover
   only.
 - `[network.evm] legacy/gas_cap/max_priority_fee_per_gas` bound transaction
