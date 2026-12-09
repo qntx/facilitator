@@ -71,8 +71,9 @@ also fixes any new lints.
 - Every dependency is declared in `[workspace.dependencies]` and was
   published at least seven days before 2026-12-07 (on or before 2026-11-30).
   Exceptions: `serde_json` 1.0.157, and `serde`, `serde_core`,
-  `serde_derive` 1.0.230 (every release satisfying r402's `^1.0.229`
-  other than 1.0.230 is yanked).
+  `serde_derive` 1.0.230 (r402 requires `^1.0.230`; the 1.0.230 cooling
+  exception is ratified by the owner because earlier compatible releases
+  are yanked).
 - Key material and RPC URLs never appear in `Debug`, `Display`, logs,
   metrics or errors. `Secret` has no `Display` and a redacted `Debug`;
   `Rejection` and `Fault` sources never carry RPC URLs, keys or upstream
