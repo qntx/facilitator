@@ -89,10 +89,11 @@ also fixes any new lints.
   call has a timeout. No lock is held across `.await`.
 - One `ReqwestTransport` per process, built at command entry and shared by
   every RPC provider.
-- Tests that bind sockets use 127.0.0.1 ports 18600–18649 for crate
-  tests and 18650–18699 for process-level chain tests. The upstream x402
-  e2e driver (`e2e/upstream.sh`) uses the whole 18650–18699 window and must
-  not run concurrently with the process-level tests. Prefer in-memory
+- Tests that bind sockets use 127.0.0.1 ports 18600–18629 for crate
+  tests, 18630–18649 for the black-box conformance editions, and
+  18650–18699 for process-level chain tests. The upstream x402 e2e driver
+  (`e2e/upstream.sh`) uses the whole 18650–18699 window and must not run
+  concurrently with the process-level tests. Prefer in-memory
   `Router::oneshot` tests when no socket is needed. `#[allow]` needs a
   reason and panicking/cast lint allows are never permitted outside test
   code.
