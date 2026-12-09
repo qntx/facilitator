@@ -17,11 +17,23 @@ use serde::{Deserialize, Deserializer};
 
 use crate::secret::{Env, SecretSource};
 
+/// Product edition whose validation rules apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Edition {
+    /// Native host process edition.
+    #[default]
+    Native,
+    /// Cloudflare Workers edition.
+    Workers,
+}
+
 /// Execution mode inputs to validation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Mode {
     /// Whether development-only settings are allowed.
     pub dev: bool,
+    /// Product edition being validated.
+    pub edition: Edition,
 }
 
 /// The full configuration document.
@@ -98,6 +110,12 @@ pub enum Ledger {
     },
     /// In-memory ledger for development.
     Memory {
+        /// Maximum live settlement keys.
+        capacity: NonZeroU32,
+    },
+    /// Cloudflare Durable Object SQLite ledger.
+    #[serde(rename = "durable_object")]
+    DurableObject {
         /// Maximum live settlement keys.
         capacity: NonZeroU32,
     },
@@ -488,6 +506,29 @@ pub enum ConfigError {
     /// The memory ledger requires development mode.
     #[error("ledger.backend memory requires --dev")]
     MemoryLedgerRequiresDev,
+    /// The Durable Object ledger is only valid for the Workers edition.
+    #[error("ledger.backend durable_object requires edition workers")]
+    DurableObjectLedgerRequiresWorkers,
+    /// Workers signers must come from Workers secrets.
+    #[error("signer.{id} must use kind env for edition workers")]
+    WorkersSignerSource {
+        /// Signer id.
+        id: String,
+    },
+    /// Workers RPC endpoints must come from Workers secrets.
+    #[error("network[{index}].rpc[{rpc_index}] must use url_env for edition workers")]
+    WorkersRpcSource {
+        /// Network array index.
+        index: usize,
+        /// RPC array index.
+        rpc_index: usize,
+    },
+    /// Workers requires the Durable Object ledger backend.
+    #[error("ledger.backend must be durable_object for edition workers")]
+    WorkersLedgerBackend,
+    /// Workers client addresses come from CF-Connecting-IP without proxy hops.
+    #[error("limits.trusted_proxy_hops must be 0 for edition workers")]
+    WorkersTrustedProxyHops,
     /// Disabled authentication requires development mode or anonymous access.
     #[error("auth.required false requires --dev or auth.allow_anonymous true")]
     AuthDisabledRequiresDevOrAnonymous,

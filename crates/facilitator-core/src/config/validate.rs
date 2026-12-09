@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use super::{Config, ConfigError, Family, Ledger, Mode, NetworkConfig};
+use super::{Config, ConfigError, Edition, Family, Ledger, Mode, NetworkConfig};
+use crate::config::RpcSource;
 use crate::rpc::{
     EVM_RPC_RETRIES, SVM_RPC_READ_RETRIES, evm_max_retry_backoff, svm_max_retry_backoff,
 };
+use crate::secret::SecretSource;
 
 /// Validates every cross-field rule of the configuration schema.
 ///
@@ -15,6 +17,7 @@ use crate::rpc::{
 pub fn validate(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     validate_server_and_settle(config)?;
     validate_networks(config)?;
+    validate_edition(config, mode)?;
     validate_auth(config, mode)?;
     validate_cors(config)?;
     validate_limits(config)?;
@@ -187,6 +190,37 @@ fn validate_shutdown_grace(config: &Config) -> Result<(), ConfigError> {
         && config.settle.shutdown_grace <= budget
     {
         return Err(ConfigError::ShutdownGraceBelowRpcBudget { index });
+    }
+    Ok(())
+}
+
+fn validate_edition(config: &Config, mode: Mode) -> Result<(), ConfigError> {
+    match mode.edition {
+        Edition::Native => {
+            if matches!(config.ledger, Ledger::DurableObject { .. }) {
+                return Err(ConfigError::DurableObjectLedgerRequiresWorkers);
+            }
+        }
+        Edition::Workers => {
+            if !matches!(config.ledger, Ledger::DurableObject { .. }) {
+                return Err(ConfigError::WorkersLedgerBackend);
+            }
+            if config.limits.trusted_proxy_hops != 0 {
+                return Err(ConfigError::WorkersTrustedProxyHops);
+            }
+            for (id, source) in &config.signer {
+                if !matches!(source, SecretSource::Env { .. }) {
+                    return Err(ConfigError::WorkersSignerSource { id: id.clone() });
+                }
+            }
+            for (index, network) in config.network.iter().enumerate() {
+                for (rpc_index, rpc) in network.rpc.iter().enumerate() {
+                    if !matches!(rpc, RpcSource::UrlEnv(_)) {
+                        return Err(ConfigError::WorkersRpcSource { index, rpc_index });
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -7,16 +7,16 @@ use std::time::Duration;
 use r402::core::BoxFuture;
 use r402::core::network::Network;
 use r402::core::settlement::{Reservation, SettlementKey, SettlementLedger};
-use serde::Serialize;
-use serde::Serializer;
+use serde::de::Error as _;
 use serde::ser::SerializeStruct as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::metrics::{self, ProbeKind};
 
 const SENTINEL_TTL: Duration = Duration::from_secs(60);
 
 /// One chain probe answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Check {
     /// The endpoint proved the configured chain identity.
@@ -53,6 +53,35 @@ pub struct SignerStatus {
     pub minimum: u128,
 }
 
+impl<'de> Deserialize<'de> for SignerStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            address: String,
+            balance: Option<String>,
+            minimum: String,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let balance = wire
+            .balance
+            .map(|value| {
+                value
+                    .parse::<u128>()
+                    .map_err(|_| D::Error::custom("balance must be a decimal u128 string"))
+            })
+            .transpose()?;
+        let minimum = wire
+            .minimum
+            .parse::<u128>()
+            .map_err(|_| D::Error::custom("minimum must be a decimal u128 string"))?;
+        Ok(Self {
+            address: wire.address,
+            balance,
+            minimum,
+        })
+    }
+}
+
 impl Serialize for SignerStatus {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let balance = self.balance.map(|value| value.to_string());
@@ -66,7 +95,7 @@ impl Serialize for SignerStatus {
 }
 
 /// Probe result for one network.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NetworkStatus {
     /// One result per configured endpoint, in configuration order.
     pub endpoints: Vec<Check>,
@@ -100,7 +129,7 @@ pub trait NetworkProbe: Send + Sync {
 }
 
 /// Readiness of one configured network.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NetworkSnapshot {
     /// CAIP-2 network identifier.
     pub id: String,
@@ -115,7 +144,7 @@ pub struct NetworkSnapshot {
 }
 
 /// One readiness snapshot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Snapshot {
     /// Whether the settlement ledger passed its sentinel probe.
     pub ledger: bool,

@@ -105,7 +105,10 @@ min_native_balance = 100000000
             CONFIG,
             Path::new("facilitator.toml"),
             &env,
-            Mode { dev: true },
+            Mode {
+                dev: true,
+                ..Mode::default()
+            },
         )
         .unwrap();
         (config, env)
@@ -182,7 +185,10 @@ min_native_balance = 100000000
             &text,
             Path::new("facilitator.toml"),
             &env,
-            Mode { dev: true },
+            Mode {
+                dev: true,
+                ..Mode::default()
+            },
         )
         .unwrap();
         let store = facilitator::secret::HostSecrets(&env);

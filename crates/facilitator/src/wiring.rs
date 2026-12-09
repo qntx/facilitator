@@ -49,6 +49,9 @@ pub enum WiringError {
         /// Open error.
         source: facilitator_core::sponsor::SponsorStoreError,
     },
+    /// A Durable Object ledger was passed to the native runtime.
+    #[error("ledger backend durable_object is only available on workers")]
+    DurableObjectLedger,
     /// Runtime-independent wiring failed.
     #[error(transparent)]
     Core(#[from] facilitator_core::wiring::WiringError),
@@ -144,6 +147,7 @@ fn build_ledger(
                 None,
             ))
         }
+        Ledger::DurableObject { .. } => Err(WiringError::DurableObjectLedger),
         Ledger::Sqlite {
             path,
             capacity,

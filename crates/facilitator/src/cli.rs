@@ -3,8 +3,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
-use facilitator_core::config::{Config, Mode};
+use clap::{Parser, Subcommand, ValueEnum};
+use facilitator_core::config::{Config, Edition, Mode};
 use facilitator_core::rpc::{self, NetworkRpc, RpcLoadError};
 use facilitator_core::signer::{self, SignerError, Signers};
 
@@ -20,6 +20,25 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// Product edition selected for validation.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum EditionArg {
+    /// Native edition rules.
+    #[default]
+    Native,
+    /// Cloudflare Workers edition rules.
+    Workers,
+}
+
+impl From<EditionArg> for Edition {
+    fn from(value: EditionArg) -> Self {
+        match value {
+            EditionArg::Native => Self::Native,
+            EditionArg::Workers => Self::Workers,
+        }
+    }
+}
+
 /// Facilitator commands.
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
@@ -31,6 +50,9 @@ pub enum Command {
         /// Run ledger and network probes.
         #[arg(long)]
         probe: bool,
+        /// Edition rules to validate.
+        #[arg(long, value_enum, default_value_t)]
+        edition: EditionArg,
     },
     /// Run the facilitator HTTP service.
     Serve {
@@ -89,8 +111,12 @@ pub enum CliError {
 /// Returns [`CliError`] when loading, probing or serving fails.
 pub async fn run(cli: Cli) -> Result<crate::lifecycle::Exit, CliError> {
     match cli.command {
-        Command::Check { config, probe } => {
-            check(&config, probe).await?;
+        Command::Check {
+            config,
+            probe,
+            edition,
+        } => {
+            check(&config, probe, edition.into()).await?;
             Ok(crate::lifecycle::Exit::Clean {
                 pending: Vec::new(),
             })
@@ -111,8 +137,14 @@ fn load_all(
     Ok((config, signers, rpc))
 }
 
-async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
-    let (config, signers, endpoints) = load_all(path, Mode { dev: false })?;
+async fn check(path: &std::path::Path, probe: bool, edition: Edition) -> Result<(), CliError> {
+    let (config, signers, endpoints) = load_all(
+        path,
+        Mode {
+            dev: false,
+            edition,
+        },
+    )?;
     let mut output = vec!["configuration: ok\n".to_owned()];
     for (id, signer) in signers.iter() {
         output.push(format!(
@@ -229,7 +261,13 @@ fn print_stdout(output: &str) -> Result<(), CliError> {
 }
 
 async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Exit, CliError> {
-    let (config, signers, endpoints) = load_all(path, Mode { dev })?;
+    let (config, signers, endpoints) = load_all(
+        path,
+        Mode {
+            dev,
+            ..Mode::default()
+        },
+    )?;
     let metrics_handle = crate::metrics::install()?;
     let transport = http_transport()?;
     let wired = crate::wiring::build(
