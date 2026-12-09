@@ -721,9 +721,15 @@ SVM_RPC_URL_2={}
         );
         std::fs::write(out.join("facilitator-config.toml"), embedded).unwrap();
         std::fs::write(out.join("secrets.env"), secrets).unwrap();
+        println!("remote input directory: {}", out.display());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                out.join("facilitator-config.toml"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
             std::fs::set_permissions(
                 out.join("secrets.env"),
                 std::fs::Permissions::from_mode(0o600),
@@ -1488,7 +1494,11 @@ SVM_RPC_URL_2={}
                 && exit_status.is_some_and(|status| status.success()),
         );
     } else {
-        println!("case10_drain	skipped for {edition}: needs native process control");
+        if edition == "remote" {
+            println!("case10_drain	skipped for remote: needs process control");
+        } else {
+            println!("case10_drain	skipped for worker: Workers edition has no drain");
+        }
         table.push("case10_drain	skipped".into());
     }
 
