@@ -18,7 +18,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use facilitator::sponsor::SponsorStore;
+    use facilitator::sponsor::{SponsorLimits, SponsorStore, SponsorStoreError};
     use r402::core::network::Network;
     use r402::core::time::{Clock, UnixTime};
     use r402::svm::sponsor::SponsorBudget;
@@ -49,9 +49,24 @@ mod tests {
         )
     }
 
+    fn open_result(
+        path: &std::path::Path,
+        limit: NonZeroU32,
+        clock: Arc<dyn Clock>,
+    ) -> Result<SponsorStore, SponsorStoreError> {
+        SponsorStore::open(
+            path,
+            clock,
+            SponsorLimits {
+                per_payer: limit.get(),
+                payers_per_day: facilitator::sponsor::MAX_PAYERS_PER_DAY,
+            },
+        )
+    }
+
     fn open(path: &std::path::Path, limit: u32, clock: Arc<ManualClock>) -> SponsorStore {
         let clock_trait: Arc<dyn Clock> = clock;
-        SponsorStore::open(path, NonZeroU32::new(limit).unwrap(), clock_trait).unwrap()
+        open_result(path, NonZeroU32::new(limit).unwrap(), clock_trait).unwrap()
     }
 
     #[tokio::test]
@@ -114,34 +129,34 @@ mod tests {
         let foreign = directory.path().join("foreign.db");
         std::fs::write(&foreign, b"not sqlite").unwrap();
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
-        assert!(SponsorStore::open(&foreign, NonZeroU32::MIN, Arc::clone(&clock)).is_err());
+        assert!(open_result(&foreign, NonZeroU32::MIN, Arc::clone(&clock)).is_err());
 
         let versioned = directory.path().join("versioned.db");
-        let store = SponsorStore::open(&versioned, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
+        let store = open_result(&versioned, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
         drop(store);
         let connection = rusqlite::Connection::open(&versioned).unwrap();
         connection
             .execute("UPDATE meta SET value = 2 WHERE key = 'schema_version'", [])
             .unwrap();
         drop(connection);
-        assert!(SponsorStore::open(&versioned, NonZeroU32::MIN, Arc::clone(&clock)).is_err());
+        assert!(open_result(&versioned, NonZeroU32::MIN, Arc::clone(&clock)).is_err());
 
         let extended = directory.path().join("extended.db");
-        let store = SponsorStore::open(&extended, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
+        let store = open_result(&extended, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
         drop(store);
         let connection = rusqlite::Connection::open(&extended).unwrap();
         connection
             .execute("CREATE TABLE foreign_table(value INTEGER)", [])
             .unwrap();
         drop(connection);
-        assert!(SponsorStore::open(&extended, NonZeroU32::MIN, clock).is_err());
+        assert!(open_result(&extended, NonZeroU32::MIN, clock).is_err());
 
         let readonly = directory.path().join("readonly.db");
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
-        let store = SponsorStore::open(&readonly, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
+        let store = open_result(&readonly, NonZeroU32::MIN, Arc::clone(&clock)).unwrap();
         drop(store);
         set_readonly(&readonly);
-        assert!(SponsorStore::open(&readonly, NonZeroU32::MIN, clock).is_err());
+        assert!(open_result(&readonly, NonZeroU32::MIN, clock).is_err());
     }
 
     #[tokio::test]
@@ -196,7 +211,7 @@ mod tests {
             parts[3].parse::<usize>().unwrap(),
         );
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
-        let store = SponsorStore::open(&path, NonZeroU32::new(limit).unwrap(), clock).unwrap();
+        let store = open_result(&path, NonZeroU32::new(limit).unwrap(), clock).unwrap();
         let network: Network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
         let payer: Address = "11111111111111111111111111111111".parse().unwrap();
         if mode == "loop" {
@@ -224,7 +239,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("sponsor.db");
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
-        drop(SponsorStore::open(&path, NonZeroU32::new(30).unwrap(), clock).unwrap());
+        drop(open_result(&path, NonZeroU32::new(30).unwrap(), clock).unwrap());
         let mut children = Vec::new();
         for _ in 0..2 {
             let mut command = child_executable();
@@ -305,7 +320,7 @@ mod tests {
             "stored={stored} printed={printed}"
         );
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(UnixTime::from_secs(86_400)));
-        let store = SponsorStore::open(&path, NonZeroU32::new(1_000_000).unwrap(), clock).unwrap();
+        let store = open_result(&path, NonZeroU32::new(1_000_000).unwrap(), clock).unwrap();
         let network: Network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
         let payer: Address = "11111111111111111111111111111111".parse().unwrap();
         assert!(store.charge(&network, &payer, 1).await.unwrap());

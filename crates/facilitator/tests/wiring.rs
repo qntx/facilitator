@@ -113,8 +113,9 @@ min_native_balance = 100000000
     #[test]
     fn builds_memory_ledger_and_both_mechanisms_without_network_io() {
         let (config, env) = fixture();
-        let signers = signer::load(&config, &env).unwrap();
-        let rpc = rpc::load(&config, &env).unwrap();
+        let store = facilitator::secret::NativeSecretStore::new(&env);
+        let signers = signer::load(&config, &store).unwrap();
+        let rpc = rpc::load(&config, &store).unwrap();
         let wired = wiring::build(
             &config,
             &signers,
@@ -123,9 +124,9 @@ min_native_balance = 100000000
             Arc::new(MetricsObserver),
         )
         .unwrap();
-        assert_eq!(wired.probes.len(), 2);
+        assert_eq!(wired.wired.probes.len(), 2);
         assert!(wired.sqlite.is_none());
-        let supported = wired.facilitator.handle_supported();
+        let supported = wired.wired.facilitator.handle_supported();
         assert_eq!(supported.body.kinds.len(), 2);
         assert!(
             supported
@@ -183,8 +184,9 @@ min_native_balance = 100000000
             Mode { dev: true },
         )
         .unwrap();
-        let signers = signer::load(&config, &env).unwrap();
-        let rpc = rpc::load(&config, &env).unwrap();
+        let store = facilitator::secret::NativeSecretStore::new(&env);
+        let signers = signer::load(&config, &store).unwrap();
+        let rpc = rpc::load(&config, &store).unwrap();
         let wired = wiring::build(
             &config,
             &signers,
@@ -193,13 +195,17 @@ min_native_balance = 100000000
             Arc::new(MetricsObserver),
         )
         .unwrap();
-        assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 4);
+        assert_eq!(
+            wired.wired.facilitator.handle_supported().body.kinds.len(),
+            4
+        );
     }
 
     #[test]
     fn wiring_errors_and_debug_output_redact_urls_and_keys() {
         let (config, env) = fixture();
-        let signers = signer::load(&config, &env).unwrap();
+        let store = facilitator::secret::NativeSecretStore::new(&env);
+        let signers = signer::load(&config, &store).unwrap();
         let error = wiring::build(
             &config,
             &signers,

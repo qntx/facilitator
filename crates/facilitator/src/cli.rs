@@ -104,8 +104,9 @@ fn load_all(
 ) -> Result<(config::Config, signer::Signers, Vec<rpc::NetworkRpc>), CliError> {
     let env = SystemEnv;
     let config = config::load(path, &env, mode)?;
-    let signers = signer::load(&config, &env)?;
-    let rpc = rpc::load(&config, &env)?;
+    let store = crate::secret::NativeSecretStore::new(env);
+    let signers = signer::load(&config, &store)?;
+    let rpc = rpc::load(&config, &store)?;
     Ok((config, signers, rpc))
 }
 
@@ -132,8 +133,11 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
                 std::sync::Arc::new(r402::http::runtime::SystemClock);
             if crate::sponsor::SponsorStore::open(
                 &sponsorship.path,
-                sponsorship.max_per_payer_per_day,
                 clock,
+                crate::sponsor::SponsorLimits {
+                    per_payer: sponsorship.max_per_payer_per_day.get(),
+                    payers_per_day: facilitator_core::sponsor::MAX_PAYERS_PER_DAY,
+                },
             )
             .is_err()
             {
@@ -151,7 +155,11 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
             &transport,
             std::sync::Arc::new(crate::metrics::MetricsObserver),
         )?;
-        let readiness = crate::ready::Readiness::new(wired.ledger, wired.probes);
+        let readiness = crate::ready::Readiness::new(
+            wired.ledger,
+            wired.wired.probes,
+            std::process::id().to_string(),
+        );
         let snapshot = readiness.snapshot().await;
         output.push(format!(
             "ledger probe: {}\n",
@@ -235,7 +243,8 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
     )?;
     let readiness = std::sync::Arc::new(crate::ready::Readiness::new(
         std::sync::Arc::clone(&wired.ledger),
-        wired.probes.clone(),
+        wired.wired.probes.clone(),
+        std::process::id().to_string(),
     ));
     let first = readiness.snapshot().await;
     crate::ready::startup_check(&first)?;
@@ -251,8 +260,11 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
             address: config.server.metrics_listen,
             source,
         })?;
-    let (receiver, refresher) =
-        std::sync::Arc::clone(&readiness).start(wired.facilitator.clone(), first);
+    let (receiver, refresher) = crate::ready::start_readiness(
+        std::sync::Arc::clone(&readiness),
+        wired.wired.facilitator.clone(),
+        first,
+    );
     let draining = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ready = crate::http::ReadyHandle::new(receiver, draining);
     let settings = crate::http::HttpSettings::from(&config);
@@ -260,15 +272,15 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
         tracing::warn!("anonymous access enabled; bearer authentication is not required");
     }
     let request_timeout = settings.request_timeout;
-    let app = crate::http::router(wired.facilitator.clone(), settings, ready.clone());
-    let metrics_app = crate::metrics::router(metrics_handle, wired.facilitator.clone());
+    let app = crate::http::router(wired.wired.facilitator.clone(), settings, ready.clone());
+    let metrics_app = crate::metrics::router(metrics_handle, wired.wired.facilitator.clone());
     let sweep = wired.sqlite.map(crate::wiring::spawn_sweep);
     let plan = crate::lifecycle::ServePlan {
         app,
         metrics_app,
         api_listener,
         metrics_listener,
-        facilitator: wired.facilitator,
+        facilitator: wired.wired.facilitator,
         ready,
         refresher,
         sweep,

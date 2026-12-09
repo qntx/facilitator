@@ -23,6 +23,8 @@ name = "facilitator"
 path = "src/main.rs"
 
 [dependencies]
+facilitator-core            = { path = "../facilitator-core" }
+r402-ledger-sql             = { workspace = true }
 r402 = { workspace = true, features = ["facilitator", "axum", "ledger-sqlite", "runtime", "transport-reqwest", "evm-facilitator", "evm-rpc", "svm-facilitator", "svm-keypair", "svm-rpc"] }
 
 bs58                        = { workspace = true }

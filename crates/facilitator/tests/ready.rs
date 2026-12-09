@@ -139,9 +139,11 @@ mod tests {
         let readiness = Arc::new(Readiness::new(
             memory_ledger(),
             vec![probe("eip155:1", Check::Mismatch, None, 1)],
+            "test".to_owned(),
         ));
         let initial = ready_snapshot();
-        let (receiver, refresher) = readiness.start(engine(), initial.clone());
+        let (receiver, refresher) =
+            facilitator::ready::start_readiness(readiness, engine(), initial.clone());
         assert_eq!(receiver.borrow().as_ref(), &initial);
         refresher.abort();
     }
@@ -151,6 +153,7 @@ mod tests {
         let readiness = Readiness::new(
             memory_ledger(),
             vec![probe("eip155:1", Check::Ok, Some(10), 1)],
+            "test".to_owned(),
         );
         let snapshot = readiness.snapshot().await;
         let (code, body) = status(&snapshot, false, true);
@@ -166,6 +169,7 @@ mod tests {
                 probe("eip155:1", Check::Mismatch, None, 1),
                 probe("eip155:31337", Check::Ok, Some(10), 1),
             ],
+            "test".to_owned(),
         );
         let snapshot = readiness.snapshot().await;
         let (code, body) = status(&snapshot, false, true);
@@ -180,6 +184,7 @@ mod tests {
         let readiness = Readiness::new(
             memory_ledger(),
             vec![probe("eip155:1", Check::Unreachable, None, 1)],
+            "test".to_owned(),
         );
         let snapshot = readiness.snapshot().await;
         assert_eq!(
@@ -190,6 +195,7 @@ mod tests {
         let failing = Readiness::new(
             Arc::new(FailingLedger),
             vec![probe("eip155:1", Check::Ok, Some(10), 1)],
+            "test".to_owned(),
         );
         let failing_snapshot = failing.snapshot().await;
         assert!(!failing_snapshot.ledger);
@@ -214,6 +220,7 @@ mod tests {
         let readiness = Readiness::new(
             memory_ledger(),
             vec![probe("eip155:1", Check::Ok, Some(0), 1)],
+            "test".to_owned(),
         );
         let snapshot = readiness.snapshot().await;
         assert!(!snapshot.networks.first().unwrap().ready);
