@@ -15,9 +15,10 @@ use r402::http::runtime::{SystemClock, SystemRandom, TokioRuntime};
 use r402::http::{RemoteConfig, RemoteFacilitator};
 use r402::server::{Offer, ResourceServer, Route};
 use r402::svm::client::{ClientConfig, ExactSvmClient};
-use r402::svm::rpc::{RpcClient, RpcConfig, RpcEndpoint};
+use r402::svm::rpc::{RpcClient, RpcConfig};
 use r402::svm::server::ExactSvmServer;
 use r402::svm::signer::LocalSigner;
+use r402::transport::Endpoint;
 use serde_json::{Value, json};
 
 use super::{SVM_API_PORT, SVM_METRICS_PORT};
@@ -456,9 +457,10 @@ impl SvmPayments {
             .default_headers(headers)
             .build()
             .unwrap();
-        let remote = Arc::new(RemoteFacilitator::with_client(
+        let remote = Arc::new(RemoteFacilitator::new(
             api_url.parse().unwrap(),
-            http,
+            Arc::new(r402::transport::ReqwestTransport::with_client(http)),
+            Arc::new(TokioRuntime),
             RemoteConfig::default(),
         ));
         let port: Arc<dyn r402::server::FacilitatorPort> = Arc::<RemoteFacilitator>::clone(&remote);
@@ -499,8 +501,15 @@ impl SvmPayments {
         let signer: Arc<dyn r402::svm::signer::Signer> =
             Arc::new(LocalSigner::from_base58(secret).unwrap());
         let network = chain.network.parse().unwrap();
-        let endpoint = RpcEndpoint::parse(&chain.validator.url).unwrap();
-        let rpc = Arc::new(RpcClient::new(&network, vec![endpoint], RpcConfig::default()).unwrap());
+        let endpoint = Endpoint::parse(&chain.validator.url).unwrap();
+        let transport = Arc::new(r402::transport::ReqwestTransport::new().unwrap());
+        let config = RpcConfig {
+            timeout: Duration::from_secs(10),
+            read_retries: 2,
+            max_response_bytes: 1024 * 1024,
+            sleeper: Arc::new(TokioRuntime),
+        };
+        let rpc = Arc::new(RpcClient::new(&network, vec![endpoint], transport, config).unwrap());
         let mechanism: Arc<dyn ClientMechanism> =
             Arc::new(ExactSvmClient::new(signer, rpc, ClientConfig::default()).unwrap());
         let client = Client::builder(Arc::new(SystemClock))

@@ -14,9 +14,10 @@ mod tests {
     use facilitator::chain::{EvmNetworkProbe, SvmNetworkProbe};
     use facilitator::ready::{Check, NetworkProbe};
     use r402::evm::provider::Provider as EvmProvider;
-    use r402::evm::rpc::{RpcConfig as EvmRpcConfig, RpcEndpoint as EvmEndpoint, RpcProvider};
+    use r402::evm::rpc::{RpcConfig as EvmRpcConfig, RpcProvider};
     use r402::http::runtime::TokioRuntime;
-    use r402::svm::rpc::{RpcClient, RpcConfig as SvmRpcConfig, RpcEndpoint as SvmEndpoint};
+    use r402::svm::rpc::{RpcClient, RpcConfig as SvmRpcConfig};
+    use r402::transport::{Endpoint, HttpTransport, ReqwestTransport};
     use serde_json::Value;
 
     async fn rpc(Json(body): Json<Value>) -> ResponseJson<Value> {
@@ -104,12 +105,17 @@ mod tests {
         format!("http://{address}")
     }
 
+    fn transport() -> Arc<dyn HttpTransport> {
+        Arc::new(ReqwestTransport::new().unwrap())
+    }
+
     fn evm_config(timeout: Duration) -> EvmRpcConfig {
         EvmRpcConfig {
             timeout,
             retries: 0,
             backoff_initial: Duration::from_millis(1),
             backoff_max: Duration::from_millis(1),
+            max_response_bytes: 1024 * 1024,
             sleeper: Arc::new(TokioRuntime),
             entropy: Arc::new(r402::evm::entropy::OsEntropy),
         }
@@ -117,12 +123,14 @@ mod tests {
 
     fn evm_probe(urls: &[String], timeout: Duration) -> EvmNetworkProbe {
         let network = "eip155:31337".parse().unwrap();
+        let transport = transport();
         let endpoints = urls
             .iter()
             .map(|url| {
                 RpcProvider::new(
                     &network,
-                    vec![EvmEndpoint::parse(url).unwrap()],
+                    vec![Endpoint::parse(url).unwrap()],
+                    Arc::clone(&transport),
                     evm_config(timeout),
                 )
                 .unwrap()
@@ -132,8 +140,9 @@ mod tests {
             RpcProvider::new(
                 &network,
                 urls.iter()
-                    .map(|url| EvmEndpoint::parse(url).unwrap())
+                    .map(|url| Endpoint::parse(url).unwrap())
                     .collect(),
+                transport,
                 evm_config(timeout),
             )
             .unwrap(),
@@ -156,17 +165,20 @@ mod tests {
             timeout,
             read_retries: 0,
             max_response_bytes: 1024 * 1024,
+            sleeper: Arc::new(TokioRuntime),
         }
     }
 
     fn svm_probe(urls: &[String], timeout: Duration) -> SvmNetworkProbe {
         let network = "solana:11111111111111111111111111111111".parse().unwrap();
+        let transport = transport();
         let endpoints = urls
             .iter()
             .map(|url| {
                 RpcClient::new(
                     &network,
-                    vec![SvmEndpoint::parse(url).unwrap()],
+                    vec![Endpoint::parse(url).unwrap()],
+                    Arc::clone(&transport),
                     svm_config(timeout),
                 )
                 .unwrap()
@@ -176,8 +188,9 @@ mod tests {
             RpcClient::new(
                 &network,
                 urls.iter()
-                    .map(|url| SvmEndpoint::parse(url).unwrap())
+                    .map(|url| Endpoint::parse(url).unwrap())
                     .collect(),
+                transport,
                 svm_config(timeout),
             )
             .unwrap(),

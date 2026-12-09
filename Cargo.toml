@@ -17,8 +17,8 @@ readme       = "README.md"
 [workspace.dependencies]
 # r402 is consumed as a git dependency pinned to a full commit until r402 1.0
 # ships on crates.io; the cutover PR replaces it with crates.io versions.
-r402         = { git = "https://github.com/qntx/r402", rev = "f53d39ae6453f81db72a8577a50af9925eae8bad", default-features = false }
-r402-testkit = { git = "https://github.com/qntx/r402", rev = "f53d39ae6453f81db72a8577a50af9925eae8bad", default-features = false }
+r402         = { git = "https://github.com/qntx/r402", rev = "2623045e506f2e9ff321d88e8f99a93d8ab74a72", default-features = false }
+r402-testkit = { git = "https://github.com/qntx/r402", rev = "2623045e506f2e9ff321d88e8f99a93d8ab74a72", default-features = false }
 
 tokio                       = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 axum                        = { version = "0.8.9", features = ["http1", "tokio"] }

@@ -323,7 +323,7 @@ mod tests {
         );
         let response = service.oneshot(request).await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let receipt = r402::http::receipt(&response).cloned().unwrap();
+        let receipt = r402::http::receipt(&response).unwrap();
         assert!(receipt.success);
         let body = response.text().await.unwrap();
         assert_eq!(body, "paid");

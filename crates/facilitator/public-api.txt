@@ -111,12 +111,11 @@ enum ready::StartupError — Why startup cannot continue.
 function ready::startup_check — Applies the fatal startup rules to one snapshot.
 function ready::status — Computes the readiness status and JSON body without performing I/O.
 module rpc — Loading and validating RPC endpoint secrets.
-struct rpc::EvmRpcEndpoint — One parsed EVM RPC endpoint.
 enum rpc::NetworkRpc — Parsed endpoints of one network.
 method rpc::NetworkRpc::endpoint_count — Number of configured endpoints represented by this value.
 method rpc::NetworkRpc::network — The network identifier.
 enum rpc::RpcLoadError — Why RPC endpoint loading failed.
-function rpc::load — Loads every RPC endpoint secret and parses it with the family-specific r402 type.
+function rpc::load — Loads every RPC endpoint secret and parses it as a redacted transport endpoint.
 module secret — Secret values and the file or environment sources that provide them.
 trait secret::Env — Access to environment variables, injected for tests.
 trait method secret::Env::var — Reads one environment variable, or `None` when unset or not Unicode.

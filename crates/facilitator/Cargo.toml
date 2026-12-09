@@ -23,7 +23,7 @@ name = "facilitator"
 path = "src/main.rs"
 
 [dependencies]
-r402 = { workspace = true, features = ["facilitator", "axum", "ledger-sqlite", "runtime", "evm-facilitator", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+r402 = { workspace = true, features = ["facilitator", "axum", "ledger-sqlite", "runtime", "transport-reqwest", "evm-facilitator", "evm-rpc", "svm-facilitator", "svm-keypair", "svm-rpc"] }
 
 bs58                        = { workspace = true }
 axum                        = { workspace = true }
@@ -49,7 +49,7 @@ alloy-primitives            = { workspace = true }
 zeroize                     = { workspace = true }
 
 [dev-dependencies]
-r402            = { workspace = true, features = ["http-client", "http-server", "evm-client", "evm-server", "evm-local-signer", "svm-client", "svm-server"] }
+r402            = { workspace = true, features = ["http-client", "http-server", "runtime", "transport-reqwest", "evm-client", "evm-server", "evm-local-signer", "svm-client", "svm-server"] }
 r402-testkit    = { workspace = true }
 tower           = { workspace = true }
 solana-keypair  = { workspace = true }

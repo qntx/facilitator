@@ -11,6 +11,7 @@ use r402::facilitator::{Facilitator, FacilitatorBuilder, Observer};
 use r402::http::runtime::{SystemClock, TokioRuntime};
 use r402::ledger_sqlite::{Options, SqliteLedger};
 use r402::svm::signer::{LocalSigner, Signer as _};
+use r402::transport::{Endpoint, HttpTransport};
 
 use crate::chain::{EvmNetworkProbe, SvmNetworkProbe};
 use crate::config::{Config, Family, Ledger};
@@ -135,6 +136,7 @@ pub fn build(
     config: &Config,
     signers: &Signers,
     rpc: Vec<NetworkRpc>,
+    transport: &Arc<dyn HttpTransport>,
     observer: Arc<dyn Observer>,
 ) -> Result<Wired, WiringError> {
     let clock = Arc::new(SystemClock);
@@ -180,7 +182,7 @@ pub fn build(
     for (index, (network, network_rpc)) in config.network.iter().zip(rpc).enumerate() {
         let mechanism = match (&network.family, network_rpc) {
             (Family::Evm(evm), NetworkRpc::Evm { endpoints, .. }) => {
-                let built = build_evm(index, network, evm, endpoints, signers)?;
+                let built = build_evm(index, network, evm, endpoints, transport, signers)?;
                 probes.push(Arc::new(built.probe));
                 built.mechanism
             }
@@ -190,6 +192,7 @@ pub fn build(
                     network,
                     svm,
                     endpoints,
+                    transport,
                     signers,
                     Arc::<SystemClock>::clone(&clock),
                     sponsorship.clone(),
@@ -256,27 +259,26 @@ fn build_evm(
     index: usize,
     network: &crate::config::NetworkConfig,
     evm: &crate::config::EvmConfig,
-    endpoints: Vec<crate::rpc::EvmRpcEndpoint>,
+    endpoints: Vec<Endpoint>,
+    transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
 ) -> Result<EvmBuild, WiringError> {
-    let mut parsed = Vec::with_capacity(endpoints.len());
-    for endpoint in endpoints {
-        parsed.push(endpoint.endpoint);
-    }
     let main = Arc::new(
         r402::evm::rpc::RpcProvider::new(
             &network.id,
-            parsed.clone(),
+            endpoints.clone(),
+            Arc::clone(transport),
             evm_rpc_config(network.rpc_timeout),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
-    let mut probe_providers = Vec::with_capacity(parsed.len());
-    for endpoint in parsed {
+    let mut probe_providers = Vec::with_capacity(endpoints.len());
+    for endpoint in endpoints {
         probe_providers.push(
             r402::evm::rpc::RpcProvider::new(
                 &network.id,
                 vec![endpoint],
+                Arc::clone(transport),
                 evm_rpc_config(network.rpc_timeout),
             )
             .map_err(|_| WiringError::Probe {
@@ -365,7 +367,8 @@ fn build_svm(
     index: usize,
     network: &crate::config::NetworkConfig,
     svm: &crate::config::SvmConfig,
-    endpoints: Vec<r402::svm::rpc::RpcEndpoint>,
+    endpoints: Vec<Endpoint>,
+    transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
     clock: Arc<dyn r402::core::time::Clock>,
     sponsorship: Option<Arc<crate::sponsor::SponsorStore>>,
@@ -386,6 +389,7 @@ fn build_svm(
         r402::svm::rpc::RpcClient::new(
             &network.id,
             endpoints.clone(),
+            Arc::clone(transport),
             svm_rpc_config(network.rpc_timeout),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
@@ -426,6 +430,7 @@ fn build_svm(
             r402::svm::rpc::RpcClient::new(
                 &network.id,
                 vec![endpoint],
+                Arc::clone(transport),
                 svm_rpc_config(network.rpc_timeout),
             )
             .map_err(|_| WiringError::Probe {

@@ -73,6 +73,8 @@ also fixes any new lints.
   bodies onto the wire.
 - Every collection reachable from the network is bounded. Every network
   call has a timeout. No lock is held across `.await`.
+- One `ReqwestTransport` per process, built at command entry and shared by
+  every RPC provider.
 - Tests that bind sockets use 127.0.0.1 ports 18600–18649 for crate
   tests and 18650–18699 for process-level chain tests. Prefer in-memory
   `Router::oneshot` tests when no socket is needed. `#[allow]` needs a

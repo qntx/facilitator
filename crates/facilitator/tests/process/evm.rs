@@ -493,9 +493,10 @@ impl EvmPayments {
             .default_headers(headers)
             .build()
             .unwrap();
-        let remote = Arc::new(RemoteFacilitator::with_client(
+        let remote = Arc::new(RemoteFacilitator::new(
             api_url.parse().unwrap(),
-            http,
+            Arc::new(r402::transport::ReqwestTransport::with_client(http)),
+            Arc::new(TokioRuntime),
             RemoteConfig::default(),
         ));
         let port: Arc<dyn r402::server::FacilitatorPort> = Arc::<RemoteFacilitator>::clone(&remote);

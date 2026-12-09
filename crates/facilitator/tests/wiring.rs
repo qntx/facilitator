@@ -82,6 +82,10 @@ max_compute_unit_price = 5000000
 min_native_balance = 100000000
 "#;
 
+    fn transport() -> Arc<dyn r402::transport::HttpTransport> {
+        Arc::new(r402::transport::ReqwestTransport::new().unwrap())
+    }
+
     fn fixture() -> (facilitator::config::Config, FakeEnv) {
         let svm = bs58::encode(Keypair::new_from_array([7u8; 32]).to_bytes()).into_string();
         let env = FakeEnv(HashMap::from([
@@ -111,7 +115,14 @@ min_native_balance = 100000000
         let (config, env) = fixture();
         let signers = signer::load(&config, &env).unwrap();
         let rpc = rpc::load(&config, &env).unwrap();
-        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        let wired = wiring::build(
+            &config,
+            &signers,
+            rpc,
+            &transport(),
+            Arc::new(MetricsObserver),
+        )
+        .unwrap();
         assert_eq!(wired.probes.len(), 2);
         assert!(wired.sqlite.is_none());
         let supported = wired.facilitator.handle_supported();
@@ -174,7 +185,14 @@ min_native_balance = 100000000
         .unwrap();
         let signers = signer::load(&config, &env).unwrap();
         let rpc = rpc::load(&config, &env).unwrap();
-        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        let wired = wiring::build(
+            &config,
+            &signers,
+            rpc,
+            &transport(),
+            Arc::new(MetricsObserver),
+        )
+        .unwrap();
         assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 4);
     }
 
@@ -182,8 +200,14 @@ min_native_balance = 100000000
     fn wiring_errors_and_debug_output_redact_urls_and_keys() {
         let (config, env) = fixture();
         let signers = signer::load(&config, &env).unwrap();
-        let error =
-            wiring::build(&config, &signers, Vec::new(), Arc::new(MetricsObserver)).unwrap_err();
+        let error = wiring::build(
+            &config,
+            &signers,
+            Vec::new(),
+            &transport(),
+            Arc::new(MetricsObserver),
+        )
+        .unwrap_err();
         let rendered = format!("{error} {error:?}");
         assert!(!rendered.contains("secret-token"));
         assert!(!rendered.contains("password"));
