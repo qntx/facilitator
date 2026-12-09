@@ -238,7 +238,7 @@ fi
 set +e
 (cd "$UPSTREAM/e2e" && corepack pnpm test --testnet --versions=2 --transport=http \
   --families=evm,svm --schemes=exact --facilitators=rust \
-  --servers="$servers" --clients="$clients" "${parallel_args[@]}" -v \
+  --servers="$servers" --clients="$clients" ${parallel_args[@]+"${parallel_args[@]}"} -v \
   --log="$LOG_DIR/e2e.log" --output-json="$LOG_DIR/results.json") \
   >"$LOG_DIR/harness.log" 2>&1
 overall=$?
