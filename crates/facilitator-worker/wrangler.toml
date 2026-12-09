@@ -1,21 +1,23 @@
-name = "facilitator"
-main = "build/index.js"
+name               = "facilitator"
+main               = "build/index.js"
 compatibility_date = "2026-11-17"
 
 [build]
-command = "cargo install -q worker-build --locked --version 0.9.0 && worker-build --release"
+# The workspace release profile uses strip = true, which removes the wasm
+# target_features section needed by wasm-bindgen; debuginfo preserves it.
+command = "cargo install -q worker-build --locked --version 0.9.0 && CARGO_PROFILE_RELEASE_STRIP=debuginfo worker-build --release"
 
 [durable_objects]
 bindings = [{ name = "NETWORK", class_name = "NetworkObject" }]
 
 [[migrations]]
-tag = "v1"
+tag                = "v1"
 new_sqlite_classes = ["NetworkObject"]
 
 [[ratelimits]]
-name = "CLIENT_LIMITER"
+name         = "CLIENT_LIMITER"
 namespace_id = "1001"
-simple = { limit = 1200, period = 60 }
+simple       = { limit = 1200, period = 60 }
 
 [[analytics_engine_datasets]]
 binding = "FACILITATOR_METRICS"
