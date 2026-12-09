@@ -24,11 +24,6 @@ enum metrics::MetricsError — Why metrics installation failed.
 function metrics::install — Installs the global Prometheus recorder.
 function metrics::router — Serves `GET /metrics` in Prometheus text format.
 module ready — Native readiness refresher wiring.
-struct ready::ReadyHandle — Live readiness inputs shared by the lifecycle and `/readyz`.
-method ready::ReadyHandle::draining — Whether the process is draining.
-method ready::ReadyHandle::new — Creates a readiness handle.
-method ready::ReadyHandle::set_draining — Marks the process as draining or accepting.
-method ready::ReadyHandle::snapshot — The latest readiness snapshot.
 function ready::start — Starts the five-second readiness refresher with `first` already published.
 module rpc — RPC endpoint loading.
 module secret — Native secret storage: process environment variables and permission-checked files.

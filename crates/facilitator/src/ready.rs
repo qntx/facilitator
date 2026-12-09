@@ -1,7 +1,6 @@
 //! Native readiness refresher wiring.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use facilitator_core::ready::*;
@@ -9,38 +8,6 @@ use r402::facilitator::Facilitator;
 use tokio::sync::watch;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
-
-/// Live readiness inputs shared by the lifecycle and `/readyz`.
-#[derive(Clone, Debug)]
-pub struct ReadyHandle {
-    receiver: watch::Receiver<Arc<Snapshot>>,
-    draining: Arc<AtomicBool>,
-}
-
-impl ReadyHandle {
-    /// Creates a readiness handle.
-    #[must_use]
-    pub const fn new(receiver: watch::Receiver<Arc<Snapshot>>, draining: Arc<AtomicBool>) -> Self {
-        Self { receiver, draining }
-    }
-
-    /// Marks the process as draining or accepting.
-    pub fn set_draining(&self, draining: bool) {
-        self.draining.store(draining, Ordering::Relaxed);
-    }
-
-    /// Whether the process is draining.
-    #[must_use]
-    pub fn draining(&self) -> bool {
-        self.draining.load(Ordering::Relaxed)
-    }
-
-    /// The latest readiness snapshot.
-    #[must_use]
-    pub fn snapshot(&self) -> Arc<Snapshot> {
-        Arc::clone(&self.receiver.borrow())
-    }
-}
 
 /// Starts the five-second readiness refresher with `first` already published.
 pub fn start(
