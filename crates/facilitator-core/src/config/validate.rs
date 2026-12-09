@@ -213,12 +213,20 @@ fn validate_edition(config: &Config, mode: Mode) -> Result<(), ConfigError> {
                     return Err(ConfigError::WorkersSignerSource { id: id.clone() });
                 }
             }
-            for (index, network) in config.network.iter().enumerate() {
-                for (rpc_index, rpc) in network.rpc.iter().enumerate() {
-                    if !matches!(rpc, RpcSource::UrlEnv(_)) {
-                        return Err(ConfigError::WorkersRpcSource { index, rpc_index });
-                    }
-                }
+            let invalid_rpc = config
+                .network
+                .iter()
+                .enumerate()
+                .find_map(|(index, network)| {
+                    network
+                        .rpc
+                        .iter()
+                        .enumerate()
+                        .find(|(_, rpc)| !matches!(rpc, RpcSource::UrlEnv(_)))
+                        .map(|(rpc_index, _)| (index, rpc_index))
+                });
+            if let Some((index, rpc_index)) = invalid_rpc {
+                return Err(ConfigError::WorkersRpcSource { index, rpc_index });
             }
         }
     }
