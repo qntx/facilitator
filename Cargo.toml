@@ -24,7 +24,7 @@ tokio                       = { version = "=1.54.1", features = ["rt-multi-threa
 axum                        = { version = "0.8.9", features = ["http1", "tokio"] }
 tower                       = { version = "0.5.3", features = ["util"] }
 tower-http                  = { version = "0.6.11", features = ["cors", "limit", "trace"] }
-serde                       = { version = "1.0.229", features = ["derive", "std"] }
+serde                       = { version = "1.0.230", features = ["derive", "std"] }
 serde_json                  = { version = "1.0.157" }
 toml                        = { version = "1.2.3", features = ["parse", "serde"] }
 clap                        = { version = "4.6.10", features = ["derive", "std", "help", "usage", "error-context"] }
