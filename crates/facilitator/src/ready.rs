@@ -42,18 +42,8 @@ impl ReadyHandle {
     }
 }
 
-impl facilitator_core::http::ReadySource for ReadyHandle {
-    fn snapshot(&self) -> Arc<Snapshot> {
-        Self::snapshot(self)
-    }
-
-    fn draining(&self) -> bool {
-        Self::draining(self)
-    }
-}
-
 /// Starts the five-second readiness refresher with `first` already published.
-pub fn start_readiness(
+pub fn start(
     readiness: Arc<Readiness>,
     engine: Facilitator,
     first: Snapshot,

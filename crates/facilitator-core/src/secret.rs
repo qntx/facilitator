@@ -47,12 +47,6 @@ pub trait Env {
     fn var(&self, name: &str) -> Option<String>;
 }
 
-impl<T: Env + ?Sized> Env for &T {
-    fn var(&self, name: &str) -> Option<String> {
-        (**self).var(name)
-    }
-}
-
 /// A source of one secret value.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]

@@ -14,24 +14,20 @@ impl Env for SystemEnv {
     }
 }
 
-/// The native secret store.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NativeSecretStore<E = SystemEnv> {
-    env: E,
-}
+/// The host secret store over one environment view.
+pub struct HostSecrets<'a>(pub &'a (dyn Env + 'a));
 
-impl<E> NativeSecretStore<E> {
-    /// Creates a store over one environment implementation.
-    pub const fn new(env: E) -> Self {
-        Self { env }
+impl std::fmt::Debug for HostSecrets<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSecrets").finish_non_exhaustive()
     }
 }
 
-impl<E: Env> SecretStore for NativeSecretStore<E> {
+impl SecretStore for HostSecrets<'_> {
     fn load(&self, source: &SecretSource) -> Result<Secret, SecretError> {
         match source {
-            SecretSource::File { path } => load_file(path, &self.env),
-            SecretSource::Env { var } => facilitator_core::secret::load_env(&self.env, var),
+            SecretSource::File { path } => load_file(path, self.0),
+            SecretSource::Env { var } => facilitator_core::secret::load_env(self.0, var),
         }
     }
 }

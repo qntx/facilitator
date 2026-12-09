@@ -7,10 +7,6 @@ function cli::run — Executes the parsed command.
 module config — Native configuration-file loading.
 function config::load — Loads and validates configuration from `path`.
 module http — Native HTTP limiter adapters and router construction.
-struct http::GovernorClientLimiter — Governor-backed client-prefix admission.
-method http::GovernorClientLimiter::new — Creates a bounded keyed limiter.
-struct http::GovernorKeyLimiter — Governor-backed per-key admission.
-method http::GovernorKeyLimiter::new — Creates one key limiter.
 struct http::ReadyHandle — Live readiness inputs shared by the lifecycle and `/readyz`.
 method http::ReadyHandle::draining — Whether the process is draining.
 method http::ReadyHandle::new — Creates a readiness handle.
@@ -33,11 +29,10 @@ method ready::ReadyHandle::draining — Whether the process is draining.
 method ready::ReadyHandle::new — Creates a readiness handle.
 method ready::ReadyHandle::set_draining — Marks the process as draining or accepting.
 method ready::ReadyHandle::snapshot — The latest readiness snapshot.
-function ready::start_readiness — Starts the five-second readiness refresher with `first` already published.
+function ready::start — Starts the five-second readiness refresher with `first` already published.
 module rpc — RPC endpoint loading.
 module secret — Native secret storage: process environment variables and permission-checked files.
-struct secret::NativeSecretStore — The native secret store.
-method secret::NativeSecretStore::new — Creates a store over one environment implementation.
+struct secret::HostSecrets — The host secret store over one environment view.
 struct secret::SystemEnv — The process environment.
 module signer — Signer loading.
 module sponsor — Native sponsorship budget store over one SQLite file.
@@ -46,7 +41,7 @@ method sponsor::SponsorStore::open — Opens or creates the store.
 module telemetry — Process telemetry initialization.
 function telemetry::install — Installs JSON logging to stderr with a `RUST_LOG` filter defaulting to `info`.
 module wiring — Native service construction around the runtime-independent product wiring.
-struct wiring::Product — Everything constructed below the HTTP layer.
+struct wiring::Wired — Everything constructed below the HTTP layer.
 enum wiring::WiringError — Why native wiring failed. Variants name stores and wrap the core construction error.
 function wiring::build — Builds the ledger, mechanisms, engine and probes without performing network I/O.
 function wiring::spawn_sweep — Starts the SQLite ledger sweep task: every minute, at most 10 000 rows.

@@ -142,8 +142,7 @@ mod tests {
             "test".to_owned(),
         ));
         let initial = ready_snapshot();
-        let (receiver, refresher) =
-            facilitator::ready::start_readiness(readiness, engine(), initial.clone());
+        let (receiver, refresher) = facilitator::ready::start(readiness, engine(), initial.clone());
         assert_eq!(receiver.borrow().as_ref(), &initial);
         refresher.abort();
     }

@@ -9,7 +9,7 @@ mod tests {
 
     use facilitator::config::{Config, Mode, load_str};
     use facilitator::rpc;
-    use facilitator::secret::{Env, NativeSecretStore, SecretError, SecretSource, SecretStore};
+    use facilitator::secret::{Env, SecretError, SecretSource, SecretStore};
     use facilitator::signer::{self, Family, SignerError};
     use solana_keypair::Keypair;
     use tempfile::TempDir;
@@ -39,12 +39,12 @@ mod tests {
 
     impl SecretSourceTestExt for SecretSource {
         fn load(&self, env: &FakeEnv) -> Result<facilitator::secret::Secret, SecretError> {
-            NativeSecretStore::new(env).load(self)
+            facilitator::secret::HostSecrets(env).load(self)
         }
     }
 
-    fn store(env: &FakeEnv) -> NativeSecretStore<&FakeEnv> {
-        NativeSecretStore::new(env)
+    fn store(env: &FakeEnv) -> facilitator::secret::HostSecrets<'_> {
+        facilitator::secret::HostSecrets(env)
     }
 
     fn write_file(path: &Path, contents: &str, mode: u32) {
@@ -243,7 +243,8 @@ min_native_balance = 100000000
     #[test]
     fn signer_parse_accepts_evm_hex_and_svm_base58() {
         let (_temp, config) = fixture(&svm_base58());
-        let signers = signer::load(&config, &NativeSecretStore::new(FakeEnv::new())).unwrap();
+        let signers =
+            signer::load(&config, &facilitator::secret::HostSecrets(&FakeEnv::new())).unwrap();
         assert_eq!(signers.len(), 2);
         assert_eq!(signers.get("evm-hot").unwrap().family(), Family::Evm);
         assert_eq!(signers.get("svm-hot").unwrap().family(), Family::Svm);
@@ -254,14 +255,16 @@ min_native_balance = 100000000
     #[test]
     fn signer_parse_accepts_svm_solana_keygen_json() {
         let (_temp, config) = fixture(&svm_json());
-        let signers = signer::load(&config, &NativeSecretStore::new(FakeEnv::new())).unwrap();
+        let signers =
+            signer::load(&config, &facilitator::secret::HostSecrets(&FakeEnv::new())).unwrap();
         assert!(signers.get("svm-hot").is_some());
     }
 
     #[test]
     fn signer_parse_refuses_bad_keys_for_each_family() {
         let (_temp, config) = fixture("not-a-keypair");
-        let error = signer::load(&config, &NativeSecretStore::new(FakeEnv::new())).unwrap_err();
+        let error =
+            signer::load(&config, &facilitator::secret::HostSecrets(&FakeEnv::new())).unwrap_err();
         assert!(matches!(
             error,
             SignerError::Parse {
@@ -272,8 +275,11 @@ min_native_balance = 100000000
 
         let (temp, evm_config) = fixture(&svm_base58());
         write_file(&temp.path().join("keys/evm.key"), "not-a-key", 0o600);
-        let evm_error =
-            signer::load(&evm_config, &NativeSecretStore::new(FakeEnv::new())).unwrap_err();
+        let evm_error = signer::load(
+            &evm_config,
+            &facilitator::secret::HostSecrets(&FakeEnv::new()),
+        )
+        .unwrap_err();
         assert!(matches!(
             evm_error,
             SignerError::Parse {

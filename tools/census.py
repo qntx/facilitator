@@ -19,6 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CRATES = [
     "facilitator",
+    "facilitator-core",
+    "facilitator-worker",
 ]
 
 LINTS = [

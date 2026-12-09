@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use facilitator_core::sponsor::{MAX_PAYERS_PER_DAY, SponsorLimits, SponsorStoreError};
+pub use facilitator_core::sponsor::{MAX_PAYERS_PER_DAY, SponsorStoreError};
 use r402::core::BoxFuture;
 use r402::core::error::Fault;
 use r402::core::network::Network;
@@ -124,7 +124,7 @@ impl Connection for NativeConnection {
 pub struct SponsorStore {
     connection: Arc<Mutex<NativeConnection>>,
     clock: Arc<dyn Clock>,
-    limits: SponsorLimits,
+    limits: facilitator_core::sponsor::SponsorLimits,
 }
 
 impl std::fmt::Debug for SponsorStore {
@@ -141,9 +141,13 @@ impl SponsorStore {
     /// schema is absent, wrong or unsupported.
     pub fn open(
         path: &Path,
+        max_per_payer_per_day: std::num::NonZeroU32,
         clock: Arc<dyn Clock>,
-        limits: SponsorLimits,
     ) -> Result<Self, SponsorStoreError> {
+        let limits = facilitator_core::sponsor::SponsorLimits {
+            per_payer: max_per_payer_per_day.get(),
+            payers_per_day: MAX_PAYERS_PER_DAY,
+        };
         let conn = rusqlite::Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE

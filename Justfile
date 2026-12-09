@@ -42,6 +42,7 @@ doc:
 # Run cargo-deny license, ban and advisory checks
 deny:
     cargo deny check
+    cargo deny --target wasm32-unknown-unknown check
 
 # Count panicking constructs, unsafe code and async-trait usage
 census:
@@ -64,4 +65,4 @@ api-check:
     python3 tools/public-api.py --check
 
 # Run the full local gate in CI order
-ci: fmt-check taplo lint test wasm features doc deny census readme api-check
+ci: fmt-check taplo lint wasm test features doc deny census readme api-check

@@ -4,7 +4,6 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use facilitator_core::wiring::Wired;
 use r402::core::settlement::SettlementLedger;
 use r402::facilitator::Observer;
 use r402::http::runtime::{SystemClock, TokioRuntime};
@@ -16,22 +15,22 @@ use crate::rpc::NetworkRpc;
 use crate::signer::Signers;
 
 /// Everything constructed below the HTTP layer.
-pub struct Product {
-    /// Runtime-independent facilitator engine and probes.
-    pub wired: Wired,
-    /// Settlement ledger shared with readiness.
+pub struct Wired {
+    /// Facilitator engine.
+    pub facilitator: r402::facilitator::Facilitator,
+    /// Settlement ledger.
     pub ledger: Arc<dyn SettlementLedger>,
     /// SQLite ledger whose sweep must be owned by the lifecycle.
     pub sqlite: Option<Arc<SqliteLedger>>,
-    /// Native sponsorship store retained for the process lifetime.
-    pub sponsorship: Option<Arc<crate::sponsor::SponsorStore>>,
+    /// Network probes in configuration order.
+    pub probes: Vec<Arc<dyn crate::ready::NetworkProbe>>,
 }
 
-impl std::fmt::Debug for Product {
+impl std::fmt::Debug for Wired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Product")
-            .field("wired", &self.wired)
-            .field("sponsorship", &self.sponsorship.is_some())
+        f.debug_struct("Wired")
+            .field("facilitator", &self.facilitator)
+            .field("probes", &self.probes.len())
             .finish_non_exhaustive()
     }
 }
@@ -52,11 +51,8 @@ pub enum WiringError {
         source: crate::sponsor::SponsorStoreError,
     },
     /// Runtime-independent wiring failed.
-    #[error("{source}")]
-    Core {
-        /// Core wiring error.
-        source: facilitator_core::wiring::WiringError,
-    },
+    #[error(transparent)]
+    Core(#[from] facilitator_core::wiring::WiringError),
 }
 
 /// Starts the SQLite ledger sweep task: every minute, at most 10 000 rows.
@@ -84,7 +80,7 @@ pub fn build(
     rpc: Vec<NetworkRpc>,
     transport: &Arc<dyn HttpTransport>,
     observer: Arc<dyn Observer>,
-) -> Result<Product, WiringError> {
+) -> Result<Wired, WiringError> {
     let clock: Arc<dyn r402::core::time::Clock> = Arc::new(SystemClock);
     let runtime = r402::facilitator::Runtime {
         clock: Arc::clone(&clock),
@@ -100,11 +96,8 @@ pub fn build(
         .map(|sponsorship| {
             crate::sponsor::SponsorStore::open(
                 &sponsorship.path,
+                sponsorship.max_per_payer_per_day,
                 Arc::clone(&clock),
-                crate::sponsor::SponsorLimits {
-                    per_payer: sponsorship.max_per_payer_per_day.get(),
-                    payers_per_day: facilitator_core::sponsor::MAX_PAYERS_PER_DAY,
-                },
             )
             .map(Arc::new)
             .map_err(|source| WiringError::SponsorOpen { source })
@@ -127,13 +120,12 @@ pub fn build(
             sponsor,
             observer,
         },
-    )
-    .map_err(|source| WiringError::Core { source })?;
-    Ok(Product {
-        wired,
+    )?;
+    Ok(Wired {
+        facilitator: wired.facilitator,
         ledger,
         sqlite,
-        sponsorship,
+        probes: wired.probes,
     })
 }
 

@@ -8,45 +8,25 @@ use axum::extract::Request;
 use axum::extract::connect_info::ConnectInfo;
 use axum::middleware::Next;
 use axum::response::Response;
-pub use facilitator_core::http::{
-    ClientLimiter, HttpKey, HttpSettings, KeyLimiter, PeerAddr, ReadySource,
-};
+pub use facilitator_core::http::{ClientLimiter, HttpKey, HttpSettings, KeyLimiter, ReadySource};
 use governor::clock::Clock;
 use governor::{DefaultDirectRateLimiter, DefaultKeyedRateLimiter, Quota, RateLimiter};
+use r402::core::BoxFuture;
 use r402::facilitator::Facilitator;
 
 pub use crate::ready::ReadyHandle;
 
-/// Governor-backed client-prefix admission.
-pub struct GovernorClientLimiter {
+struct GovernorClientLimiter {
     limiter: DefaultKeyedRateLimiter<IpAddr>,
     max_clients: usize,
 }
 
-impl std::fmt::Debug for GovernorClientLimiter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GovernorClientLimiter")
-            .finish_non_exhaustive()
-    }
-}
-
 impl GovernorClientLimiter {
-    /// Creates a bounded keyed limiter.
-    #[must_use]
-    pub fn new(settings: &HttpSettings) -> Self {
+    fn new(settings: &HttpSettings) -> Self {
         Self {
             limiter: RateLimiter::keyed(Quota::per_minute(settings.ip_rate)),
             max_clients: settings.max_clients,
         }
-    }
-}
-
-impl ClientLimiter for GovernorClientLimiter {
-    fn check(&self, client: IpAddr) -> Result<(), Duration> {
-        self.limiter.check_key(&client).map_err(|negative| {
-            let clock = governor::clock::DefaultClock::default();
-            negative.wait_time_from(clock.now())
-        })
     }
 
     fn clients_full(&self) -> bool {
@@ -58,28 +38,70 @@ impl ClientLimiter for GovernorClientLimiter {
     }
 }
 
-/// Governor-backed per-key admission.
-pub struct GovernorKeyLimiter(DefaultDirectRateLimiter);
-
-impl std::fmt::Debug for GovernorKeyLimiter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GovernorKeyLimiter").finish_non_exhaustive()
+impl ClientLimiter for GovernorClientLimiter {
+    fn check(&self, client: IpAddr) -> BoxFuture<'_, Result<(), facilitator_core::http::Throttle>> {
+        Box::pin(async move {
+            if self.clients_full() {
+                return Err(facilitator_core::http::Throttle {
+                    reason: crate::metrics::RefusalReason::ClientsFull,
+                    retry_after: Some(Duration::from_secs(1)),
+                });
+            }
+            self.limiter.check_key(&client).map_err(|negative| {
+                let clock = governor::clock::DefaultClock::default();
+                facilitator_core::http::Throttle {
+                    reason: crate::metrics::RefusalReason::RateLimitedIp,
+                    retry_after: Some(negative.wait_time_from(clock.now())),
+                }
+            })
+        })
     }
 }
 
+struct GovernorKeyLimiter {
+    limiters: Vec<DefaultDirectRateLimiter>,
+}
+
 impl GovernorKeyLimiter {
-    /// Creates one key limiter.
-    #[must_use]
-    pub fn new(key: &HttpKey) -> Self {
-        Self(RateLimiter::direct(Quota::per_minute(key.rate)))
+    fn new(settings: &HttpSettings) -> Self {
+        Self {
+            limiters: settings
+                .keys
+                .iter()
+                .map(|key| RateLimiter::direct(Quota::per_minute(key.rate)))
+                .collect(),
+        }
     }
 }
 
 impl KeyLimiter for GovernorKeyLimiter {
-    fn check(&self) -> Result<(), Duration> {
-        self.0.check().map_err(|negative| {
+    fn check(&self, key: usize) -> Result<(), Duration> {
+        let Some(limiter) = self.limiters.get(key) else {
+            return Err(Duration::from_secs(1));
+        };
+        limiter.check().map_err(|negative| {
             let clock = governor::clock::DefaultClock::default();
             negative.wait_time_from(clock.now())
+        })
+    }
+}
+
+struct NativeReadySource {
+    ready: ReadyHandle,
+    facilitator: Facilitator,
+}
+
+impl ReadySource for NativeReadySource {
+    fn readiness(
+        &self,
+    ) -> BoxFuture<'_, (facilitator_core::ready::ReadyStatus, serde_json::Value)> {
+        Box::pin(async move {
+            let snapshot = self.ready.snapshot();
+            facilitator_core::ready::status(
+                &snapshot,
+                self.ready.draining(),
+                self.facilitator.is_accepting(),
+            )
         })
     }
 }
@@ -90,13 +112,19 @@ pub fn router(
     settings: HttpSettings,
     ready: ReadyHandle,
 ) -> axum::Router {
-    let client = Arc::new(GovernorClientLimiter::new(&settings));
-    let keys = settings
-        .keys
-        .iter()
-        .map(|key| -> Arc<dyn KeyLimiter> { Arc::new(GovernorKeyLimiter::new(key)) })
-        .collect();
-    facilitator_core::http::router(facilitator, settings, client, keys, Arc::new(ready))
+    let clients = Arc::new(GovernorClientLimiter::new(&settings));
+    let keys = Arc::new(GovernorKeyLimiter::new(&settings));
+    let request_timeout = settings.request_timeout;
+    let product = facilitator_core::http::Product::new(settings, clients, keys);
+    let x402 = r402::facilitator::router(
+        facilitator.clone(),
+        r402::facilitator::RouterConfig {
+            request_timeout,
+            authorize: Some(product.authorize()),
+        },
+    );
+    product
+        .router(x402, Arc::new(NativeReadySource { ready, facilitator }))
         .layer(axum::middleware::from_fn(peer_address))
 }
 
@@ -107,7 +135,9 @@ async fn peer_address(
 ) -> Response {
     request.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
     if let Some(connect) = connect {
-        request.extensions_mut().insert(PeerAddr(connect.0.0));
+        request
+            .extensions_mut()
+            .insert(facilitator_core::http::ClientAddr(connect.0.0.ip()));
     }
     next.run(request).await
 }

@@ -35,18 +35,21 @@ function config::load_str — Loads and validates configuration from a string, u
 module config::validate — Cross-field configuration rules.
 function config::validate::validate — Validates every cross-field rule of the configuration schema.
 module http — Product HTTP routing, authentication, limits, CORS and request telemetry.
-trait http::ClientLimiter — A bounded per-client-prefix admission check supplied by the edition.
+struct http::ClientAddr — The client address product middleware limits by; each edition inserts it as a request extension.
+trait http::ClientLimiter — Client-prefix limiting (async so an edition may consult a remote limiter).
 trait method http::ClientLimiter::check — Checks one client prefix.
-trait method http::ClientLimiter::clients_full — Whether the admission table currently holds no capacity for a new client.
 struct http::HttpKey — Authentication and rate-limit settings of one key.
 struct http::HttpSettings — Product HTTP settings independent of configuration loading.
-trait http::KeyLimiter — A bounded per-key admission check supplied by the edition.
-trait method http::KeyLimiter::check — Checks one configured key.
-struct http::PeerAddr — The peer socket address inserted by the native listener layer.
-trait http::ReadySource — Live readiness inputs shared by the lifecycle and `/readyz`.
-trait method http::ReadySource::draining — Whether the process is draining.
-trait method http::ReadySource::snapshot — The latest readiness snapshot.
-function http::router — Builds the product HTTP router.
+trait http::KeyLimiter — Per-key limiting, called from r402's synchronous authorisation hook after the scope check.
+trait method http::KeyLimiter::check — Checks one configured key; `key` indexes `HttpSettings::keys`.
+struct http::Product — The runtime-independent product HTTP contract below the x402 engine.
+method http::Product::authorize — r402's authorisation hook: key scope, then the key limiter.
+method http::Product::new — Creates the product HTTP contract over injected limiters.
+method http::Product::router — Wraps the x402 router and adds product routes, the fallback and CORS.
+trait http::ReadySource — The `/readyz` answer supplied by the edition.
+trait method http::ReadySource::readiness — Computes the current readiness status and response body.
+struct http::Throttle — Why a limiter refused a request, with the wait when known.
+function http::client_prefix — Computes the bounded client prefix from forwarding headers and the peer address.
 module metrics — Prometheus metrics, closed label mappings and operation observers.
 constant metrics::ATA_SPONSORSHIPS_TOTAL — Sponsored associated-token-account creation decisions.
 constant metrics::FAULTS_TOTAL — Facilitator operation faults.

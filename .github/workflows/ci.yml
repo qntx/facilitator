@@ -62,8 +62,8 @@ jobs:
       - id: pin
         run: echo "nightly=$(cat .github/nightly-toolchain)" >> "$GITHUB_OUTPUT"
 
-  wasm:
-    name: wasm32 build and clippy
+  wasm32:
+    name: wasm32 build, clippy and deny
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -74,10 +74,15 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: wasm
+          key: wasm32
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker
       - run: cargo clippy --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker -- -D warnings
+      # The native graph is checked by the ci job; this checks the wasm graph.
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+          arguments: --target wasm32-unknown-unknown
 
   nightly-lint:
     name: nightly fmt and clippy
@@ -322,7 +327,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [taplo, ci, wasm, toolchain, nightly-lint, checks, evm-chain, svm-chain, container]
+    needs: [taplo, ci, wasm32, toolchain, nightly-lint, checks, evm-chain, svm-chain, container]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

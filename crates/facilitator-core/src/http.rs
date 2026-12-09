@@ -1,6 +1,6 @@
 //! Product HTTP routing, authentication, limits, CORS and request telemetry.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -9,8 +9,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use r402::core::BoxFuture;
 use r402::core::network::NetworkPattern;
-use r402::facilitator::{Denial, Facilitator};
+use r402::facilitator::Denial;
 use sha2::Digest;
 use subtle::ConstantTimeEq;
 use tower_http::cors::CorsLayer;
@@ -18,7 +19,7 @@ use tracing::Instrument as _;
 
 use crate::config::{AuthKey, Config};
 use crate::metrics::{self, RefusalReason};
-use crate::ready::{self, Snapshot};
+use crate::ready::ReadyStatus;
 
 /// Authentication and rate-limit settings of one key.
 #[derive(Clone, Debug)]
@@ -91,49 +92,59 @@ impl From<&Config> for HttpSettings {
     }
 }
 
-/// A bounded per-client-prefix admission check supplied by the edition.
+/// The client address product middleware limits by; each edition inserts it as a request extension.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientAddr(pub IpAddr);
+
+/// Why a limiter refused a request, with the wait when known.
+#[derive(Clone, Copy, Debug)]
+pub struct Throttle {
+    /// Closed refusal reason used in metrics and logs.
+    pub reason: RefusalReason,
+    /// Wait before retrying.
+    pub retry_after: Option<Duration>,
+}
+
+/// Client-prefix limiting (async so an edition may consult a remote limiter).
 pub trait ClientLimiter: Send + Sync {
     /// Checks one client prefix.
     ///
     /// # Errors
-    /// Returns the wait before retrying when admission is refused.
-    fn check(&self, client: IpAddr) -> Result<(), Duration>;
-
-    /// Whether the admission table currently holds no capacity for a new client.
-    fn clients_full(&self) -> bool;
+    /// Returns the refusal when admission is refused.
+    fn check(&self, client: IpAddr) -> BoxFuture<'_, Result<(), Throttle>>;
 }
 
-/// A bounded per-key admission check supplied by the edition.
+/// Per-key limiting, called from r402's synchronous authorisation hook after the scope check.
 pub trait KeyLimiter: Send + Sync {
-    /// Checks one configured key.
+    /// Checks one configured key; `key` indexes `HttpSettings::keys`.
     ///
     /// # Errors
     /// Returns the wait before retrying when admission is refused.
-    fn check(&self) -> Result<(), Duration>;
+    fn check(&self, key: usize) -> Result<(), Duration>;
 }
 
-/// Live readiness inputs shared by the lifecycle and `/readyz`.
+/// The `/readyz` answer supplied by the edition.
 pub trait ReadySource: Send + Sync {
-    /// The latest readiness snapshot.
-    fn snapshot(&self) -> Arc<Snapshot>;
-
-    /// Whether the process is draining.
-    fn draining(&self) -> bool;
+    /// Computes the current readiness status and response body.
+    fn readiness(&self) -> BoxFuture<'_, (ReadyStatus, serde_json::Value)>;
 }
 
-/// The peer socket address inserted by the native listener layer.
-#[derive(Clone, Copy, Debug)]
-pub struct PeerAddr(pub SocketAddr);
-
-struct KeyState {
-    key: HttpKey,
-    limiter: Arc<dyn KeyLimiter>,
-}
-
-struct HttpInner {
+struct ProductInner {
     settings: HttpSettings,
-    client_limiter: Arc<dyn ClientLimiter>,
-    keys: Vec<KeyState>,
+    clients: Arc<dyn ClientLimiter>,
+    keys: Arc<dyn KeyLimiter>,
+}
+
+/// The runtime-independent product HTTP contract below the x402 engine.
+#[derive(Clone)]
+pub struct Product {
+    inner: Arc<ProductInner>,
+}
+
+impl std::fmt::Debug for Product {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Product").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]
@@ -146,18 +157,20 @@ enum Caller {
 }
 
 impl Caller {
-    fn key_id<'a>(&'a self, inner: &'a HttpInner) -> &'a str {
+    fn key_id<'a>(&'a self, product: &'a Product) -> &'a str {
         match self {
             Self::Anonymous => "anonymous",
-            Self::Key { index, .. } => inner
+            Self::Key { index, .. } => product
+                .inner
+                .settings
                 .keys
                 .get(*index)
-                .map_or("unknown", |key| key.key.id.as_str()),
+                .map_or("unknown", |key| key.id.as_str()),
         }
     }
 }
 
-struct KeyPolicy(Arc<HttpInner>);
+struct KeyPolicy(Product);
 
 impl r402::facilitator::Authorize for KeyPolicy {
     fn authorize(
@@ -173,20 +186,15 @@ impl r402::facilitator::Authorize for KeyPolicy {
         let Caller::Key { index, retry_after } = caller else {
             return Ok(());
         };
-        let Some(key) = self.0.keys.get(*index) else {
+        let Some(key) = self.0.inner.settings.keys.get(*index) else {
             metrics::record_refusal(RefusalReason::Unauthorized);
             return Err(Denial::Forbidden("unauthenticated"));
         };
-        if !key
-            .key
-            .networks
-            .iter()
-            .any(|pattern| pattern.matches(network))
-        {
+        if !key.networks.iter().any(|pattern| pattern.matches(network)) {
             metrics::record_refusal(RefusalReason::ForbiddenNetwork);
             return Err(Denial::Forbidden("forbidden_network"));
         }
-        if let Err(wait) = key.limiter.check() {
+        if let Err(wait) = self.0.inner.keys.check(*index) {
             let _set_result = retry_after.set(wait);
             metrics::record_refusal(RefusalReason::RateLimitedKey);
             return Err(Denial::TooManyRequests("rate_limited"));
@@ -195,93 +203,87 @@ impl r402::facilitator::Authorize for KeyPolicy {
     }
 }
 
-/// Builds the product HTTP router.
-pub fn router(
-    facilitator: Facilitator,
-    settings: HttpSettings,
-    client: Arc<dyn ClientLimiter>,
-    keys: Vec<Arc<dyn KeyLimiter>>,
-    ready: Arc<dyn ReadySource>,
-) -> axum::Router {
-    let inner = Arc::new(HttpInner {
-        client_limiter: client,
-        keys: settings
-            .keys
-            .iter()
-            .cloned()
-            .zip(keys)
-            .map(|(key, limiter)| KeyState { key, limiter })
-            .collect(),
-        settings,
-    });
-    let x402 = r402::facilitator::router(
-        facilitator.clone(),
-        r402::facilitator::RouterConfig {
-            request_timeout: inner.settings.request_timeout,
-            authorize: Some(Arc::new(KeyPolicy(Arc::clone(&inner)))),
-        },
-    )
-    .layer(axum::middleware::from_fn_with_state(
-        Arc::clone(&inner),
-        protect,
-    ));
-    let readiness = ready;
-    let ready_engine = facilitator;
-    let mut app = axum::Router::new()
-        .merge(x402)
-        .route(
-            "/healthz",
-            axum::routing::get(|| async { axum::Json(serde_json::json!({"status":"ok"})) }),
-        )
-        .route(
-            "/readyz",
-            axum::routing::get(move || {
-                let readiness = Arc::<dyn ReadySource>::clone(&readiness);
-                let ready_engine = ready_engine.clone();
-                async move {
-                    let snapshot = readiness.snapshot();
-                    let (status, body) =
-                        ready::status(&snapshot, readiness.draining(), ready_engine.is_accepting());
-                    (
-                        StatusCode::from_u16(status.code())
-                            .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-                        axum::Json(body),
-                    )
-                }
+impl Product {
+    /// Creates the product HTTP contract over injected limiters.
+    #[must_use]
+    pub fn new(
+        settings: HttpSettings,
+        clients: Arc<dyn ClientLimiter>,
+        keys: Arc<dyn KeyLimiter>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(ProductInner {
+                settings,
+                clients,
+                keys,
             }),
-        )
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                axum::Json(serde_json::json!({"error":"not_found"})),
-            )
-        });
-    if !inner.settings.cors_origins.is_empty() {
-        let origins = inner
-            .settings
-            .cors_origins
-            .iter()
-            .filter_map(|origin| HeaderValue::from_str(origin).ok())
-            .collect::<Vec<_>>();
-        let allow_headers = vec![
-            header::CONTENT_TYPE,
-            header::AUTHORIZATION,
-            axum::http::HeaderName::from_static("idempotency-key"),
-        ];
-        app = app.layer(
-            CorsLayer::new()
-                .allow_origin(origins)
-                .allow_methods([Method::GET, Method::POST])
-                .allow_headers(allow_headers)
-                .allow_credentials(false),
-        );
+        }
     }
-    app
+
+    /// r402's authorisation hook: key scope, then the key limiter.
+    #[must_use]
+    pub fn authorize(&self) -> Arc<dyn r402::facilitator::Authorize> {
+        Arc::new(KeyPolicy(self.clone()))
+    }
+
+    /// Wraps the x402 router and adds product routes, the fallback and CORS.
+    pub fn router(&self, x402: axum::Router, ready: Arc<dyn ReadySource>) -> axum::Router {
+        let x402 = x402.layer(axum::middleware::from_fn_with_state(self.clone(), protect));
+        let readiness = ready;
+        let mut app = axum::Router::new()
+            .merge(x402)
+            .route(
+                "/healthz",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({"status":"ok"})) }),
+            )
+            .route(
+                "/readyz",
+                axum::routing::get(move || {
+                    let readiness = Arc::<dyn ReadySource>::clone(&readiness);
+                    async move {
+                        let (status, body) = readiness.readiness().await;
+                        (
+                            StatusCode::from_u16(status.code())
+                                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                            axum::Json(body),
+                        )
+                    }
+                }),
+            )
+            .fallback(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(serde_json::json!({"error":"not_found"})),
+                )
+            });
+        if !self.inner.settings.cors_origins.is_empty() {
+            let origins = self
+                .inner
+                .settings
+                .cors_origins
+                .iter()
+                .filter_map(|origin| HeaderValue::from_str(origin).ok())
+                .collect::<Vec<_>>();
+            let allow_headers = vec![
+                header::CONTENT_TYPE,
+                header::AUTHORIZATION,
+                axum::http::HeaderName::from_static("idempotency-key"),
+            ];
+            app = app.layer(
+                CorsLayer::new()
+                    .allow_origin(origins)
+                    .allow_methods([Method::GET, Method::POST])
+                    .allow_headers(allow_headers)
+                    .allow_credentials(false),
+            );
+        }
+        app
+    }
 }
 
 async fn protect(
-    State(state): State<Arc<HttpInner>>,
-    connect: Option<axum::Extension<PeerAddr>>,
+    State(product): State<Product>,
+    connect: Option<axum::Extension<ClientAddr>>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -296,12 +298,10 @@ async fn protect(
             None,
         );
     };
-    let peer = connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |extension| {
-        extension.0.0.ip()
-    });
-    let client = client_prefix(request.headers(), peer, &state.settings);
-    if let Err((retry_after, reason)) = enforce_prefix(&state, client) {
-        let error = if matches!(reason, RefusalReason::ClientsFull) {
+    let peer = connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |extension| extension.0.0);
+    let client = client_prefix(request.headers(), peer, &product.inner.settings);
+    if let Err(throttle) = enforce_prefix(&product, client).await {
+        let error = if matches!(throttle.reason, RefusalReason::ClientsFull) {
             "clients_full"
         } else {
             "rate_limited"
@@ -311,11 +311,11 @@ async fn protect(
             "none",
             StatusCode::TOO_MANY_REQUESTS,
             error,
-            retry_after,
-            Some(reason),
+            throttle.retry_after,
+            Some(throttle.reason),
         );
     }
-    let Ok(caller) = authenticate_request(&state, request.headers()) else {
+    let Ok(caller) = authenticate_request(&product, request.headers()) else {
         return refuse(
             operation,
             "none",
@@ -325,7 +325,7 @@ async fn protect(
             Some(RefusalReason::Unauthorized),
         );
     };
-    let key_id = caller.key_id(&state).to_owned();
+    let key_id = caller.key_id(&product).to_owned();
     request.extensions_mut().insert(caller.clone());
     let span = tracing::info_span!("request", operation, key_id = key_id.clone());
     let mut response = next.run(request).instrument(span).await;
@@ -410,44 +410,37 @@ fn parse_bearer(value: &str) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
-fn authenticate_request(state: &HttpInner, headers: &HeaderMap) -> Result<Caller, ()> {
+fn authenticate_request(product: &Product, headers: &HeaderMap) -> Result<Caller, ()> {
     match authorization(headers) {
-        Authorization::Bearer(token) => authenticate(&state.keys, token)
+        Authorization::Bearer(token) => authenticate(&product.inner.settings.keys, token)
             .map(|index| Caller::Key {
                 index,
                 retry_after: Arc::new(OnceLock::new()),
             })
             .ok_or(()),
-        Authorization::Absent if state.settings.anonymous => Ok(Caller::Anonymous),
+        Authorization::Absent if product.inner.settings.anonymous => Ok(Caller::Anonymous),
         Authorization::Absent | Authorization::Malformed => Err(()),
     }
 }
 
-fn authenticate(keys: &[KeyState], token: &str) -> Option<usize> {
+fn authenticate(keys: &[HttpKey], token: &str) -> Option<usize> {
     let digest = sha2::Sha256::digest(token.as_bytes());
     let mut selected = None;
     for (index, key) in keys.iter().enumerate() {
-        if key.key.enabled && bool::from(digest.ct_eq(&key.key.sha256)) {
+        if key.enabled && bool::from(digest.ct_eq(&key.sha256)) {
             selected = Some(index);
         }
     }
     selected
 }
 
-fn enforce_prefix(
-    state: &HttpInner,
-    client: IpAddr,
-) -> Result<(), (Option<Duration>, RefusalReason)> {
-    if state.client_limiter.clients_full() {
-        return Err((Some(Duration::from_secs(1)), RefusalReason::ClientsFull));
-    }
-    state
-        .client_limiter
-        .check(client)
-        .map_err(|wait| (Some(wait), RefusalReason::RateLimitedIp))
+async fn enforce_prefix(product: &Product, client: IpAddr) -> Result<(), Throttle> {
+    product.inner.clients.check(client).await
 }
 
-fn client_prefix(headers: &HeaderMap, peer: IpAddr, settings: &HttpSettings) -> IpAddr {
+/// Computes the bounded client prefix from forwarding headers and the peer address.
+#[must_use]
+pub fn client_prefix(headers: &HeaderMap, peer: IpAddr, settings: &HttpSettings) -> IpAddr {
     let mut selected = peer;
     if settings.trusted_proxy_hops > 0
         && let Some(value) = headers
