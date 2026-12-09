@@ -1,0 +1,327 @@
+Upstream: https://github.com/x402-foundation/x402
+Commit: ab40a491a32de8378f86017e680190c52ebb6bfb
+
+Hunks:
+- exact EVM/SVM catalogs: register the rust facilitator and make USD-priced
+  routes explicit assets overridable by EVM_ASSET/SVM_ASSET/EVM_PERMIT2_ASSET.
+- component discovery and catalog types: register rust as a component language.
+- network set: allow EVM_TESTNET_CAIP2/SVM_TESTNET_CAIP2 to identify local chains.
+- port allocator: add E2E_PORT_BASE/E2E_PORT_LIMIT bounds for the reserved window.
+- setup: allow E2E_SETUP_LANGUAGES, E2E_SETUP_TRANSPORTS, and
+  E2E_SETUP_FACILITATORS to skip unused client/server/facilitator components.
+- env preflight: treat harness-injected network and RPC variables as assigned.
+
+diff --git a/e2e/config/mechanisms_evm.json b/e2e/config/mechanisms_evm.json
+index 710e74f5..5329fb6c 100644
+--- a/e2e/config/mechanisms_evm.json
++++ b/e2e/config/mechanisms_evm.json
+@@ -254,10 +254,14 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "price": {
+-        "usd": "$0.001"
++        "amount": "1000",
++        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
++        "assetEnv": "EVM_ASSET",
++        "permit2Domain": true
+       },
+       "extensions": [
+         "bazaar"
+@@ -269,11 +273,15 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "paymentFlow": "upfront",
+       "price": {
+-        "usd": "$0.001"
++        "amount": "1000",
++        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
++        "assetEnv": "EVM_ASSET",
++        "permit2Domain": true
+       },
+       "extensions": [
+         "bazaar"
+@@ -285,7 +293,8 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "schemeOptions": {
+         "permit2Direct": true
+@@ -293,6 +302,7 @@
+       "price": {
+         "amount": "1000",
+         "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET",
+         "permit2Domain": true
+       },
+       "extensions": [
+@@ -305,7 +315,8 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "paymentFlow": "upfront",
+       "schemeOptions": {
+@@ -314,6 +325,7 @@
+       "price": {
+         "amount": "1000",
+         "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET",
+         "permit2Domain": true
+       },
+       "extensions": [
+@@ -326,13 +338,16 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "schemeOptions": {
+         "coldstart": true
+       },
+       "price": {
+-        "usd": "$0.001",
++        "amount": "1000",
++        "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET",
+         "declareAssetTransferMethod": true
+       },
+       "extensions": [
+@@ -346,14 +361,16 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "schemeOptions": {
+         "coldstart": true
+       },
+       "price": {
+         "amount": "1000",
+-        "assetRef": "permit2"
++        "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET"
+       },
+       "extensions": [
+         "bazaar",
+diff --git a/e2e/config/mechanisms_svm.json b/e2e/config/mechanisms_svm.json
+index fdbd8d19..3e43aefb 100644
+--- a/e2e/config/mechanisms_svm.json
++++ b/e2e/config/mechanisms_svm.json
+@@ -47,14 +47,14 @@
+   "routes": {
+     "/exact/svm": {
+       "scheme": "exact",
+-      "sdks": ["typescript", "go", "python"],
+-      "price": { "usd": "$0.001" },
++      "sdks": ["typescript", "go", "python", "rust"],
++      "price": { "amount": "1000", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "assetEnv": "SVM_ASSET" },
+       "extensions": ["bazaar"]
+     },
+     "/exact/svm/splits": {
+       "scheme": "exact",
+-      "sdks": ["typescript", "go", "python"],
+-      "price": { "usd": "$0.001" },
++      "sdks": ["typescript", "go", "python", "rust"],
++      "price": { "amount": "1000", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "assetEnv": "SVM_ASSET" },
+       "extensions": ["bazaar"],
+       "requirementsExtra": {
+         "splits": [{ "payTo": "4AdS22kC7xzb4bcqg9JATuCfAMNcQYcZa1u5eWzs6cSJ", "amount": "100", "ataCreationRequired": true }]
+@@ -62,9 +62,9 @@
+     },
+     "/exact/svm/upfront": {
+       "scheme": "exact",
+-      "sdks": ["typescript", "go", "python"],
++      "sdks": ["typescript", "go", "python", "rust"],
+       "paymentFlow": "upfront",
+-      "price": { "usd": "$0.001" },
++      "price": { "amount": "1000", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "assetEnv": "SVM_ASSET" },
+       "extensions": ["bazaar"]
+     },
+     "/upto/svm": {
+diff --git a/e2e/setup.sh b/e2e/setup.sh
+index 94ecd1b7..23e06694 100755
+--- a/e2e/setup.sh
++++ b/e2e/setup.sh
+@@ -44,6 +44,22 @@ FAILED=0
+ FAILED_COMPONENTS=()
+ 
+ SKIP_NAMES="shared node_modules .venv __pycache__ .next"
++SETUP_LANGUAGES="${E2E_SETUP_LANGUAGES:-typescript,go,python}"
++SETUP_TRANSPORTS="${E2E_SETUP_TRANSPORTS:-http,mcp}"
++
++language_selected() {
++  case ",$SETUP_LANGUAGES," in
++    *",$1,"*) return 0 ;;
++    *) return 1 ;;
++  esac
++}
++
++transport_selected() {
++  case ",$SETUP_TRANSPORTS," in
++    *",$1,"*) return 0 ;;
++    *) return 1 ;;
++  esac
++}
+ 
+ is_skipped() {
+   local name=$1
+@@ -168,6 +184,9 @@ process_role_v2() {
+       typescript|go|python) ;;
+       *) continue ;;
+     esac
++    if ! language_selected "$language"; then
++      continue
++    fi
+ 
+     for transport_dir in "$language_dir"/*; do
+       [ -d "$transport_dir" ] || continue
+@@ -177,6 +196,9 @@ process_role_v2() {
+         http|mcp) ;;
+         *) continue ;;
+       esac
++      if ! transport_selected "$transport"; then
++        continue
++      fi
+ 
+       if [ "$transport" = "mcp" ]; then
+         if has_setup_work "$transport_dir"; then
+@@ -237,7 +259,9 @@ echo "======================================================="
+ 
+ process_role_v2 "servers" "server"
+ process_role_v2 "clients" "client"
+-process_directory_flat "facilitators" "facilitator" "external-proxies"
++if [ "${E2E_SETUP_FACILITATORS:-true}" = true ]; then
++  process_directory_flat "facilitators" "facilitator" "external-proxies"
++fi
+ 
+ if [ "$INCLUDE_LEGACY" = true ]; then
+   process_role_v2 "legacy/servers" "legacy-server"
+diff --git a/e2e/src/component.ts b/e2e/src/component.ts
+index 6118f461..d8a6768a 100644
+--- a/e2e/src/component.ts
++++ b/e2e/src/component.ts
+@@ -13,7 +13,7 @@ const SKIP_COMPONENT_DIRS = new Set([
+   '.next',
+ ]);
+ 
+-const LANGUAGES = new Set(['typescript', 'go', 'python']);
++const LANGUAGES = new Set(['typescript', 'go', 'python', 'rust']);
+ const TRANSPORTS = new Set(['http', 'mcp']);
+ 
+ type ComponentLocation = {
+diff --git a/e2e/src/mechanisms.ts b/e2e/src/mechanisms.ts
+index eb2cb1b9..abec37c6 100644
+--- a/e2e/src/mechanisms.ts
++++ b/e2e/src/mechanisms.ts
+@@ -25,7 +25,7 @@ const CARDANO_ALWAYS_SUCCEEDS_ADDRESS =
+   'addr_test1wp8l7eylksmjas7ypzm0q35dwnjdxxvsfn0z0lflqzgs55stpd682';
+ 
+ /** Keep local types here to avoid circular imports with types.ts / networks.ts. */
+-export type SdkId = 'typescript' | 'python' | 'go';
++export type SdkId = 'typescript' | 'python' | 'go' | 'rust';
+ export type ConfigRole = 'server' | 'client' | 'facilitator';
+ /** Network id, e.g. "evm" — one per `mechanisms_<id>.json` file. No fixed union: adding a network is a catalog-only edit. */
+ export type CatalogNetworkId = string;
+@@ -668,6 +668,10 @@ export const FACILITATOR_ENV_PREFLIGHT_ALLOWLIST: ReadonlySet<string> = new Set(
+   'PORT',
+   'RESOURCE_SERVER_URL',
+   'ENDPOINT_PATH',
++  'EVM_NETWORK',
++  'EVM_RPC_URL',
++  'SVM_NETWORK',
++  'SVM_RPC_URL',
+ ]);
+ 
+ /**
+@@ -769,7 +773,7 @@ export function enrichConfigFromMechanisms(
+   }
+ 
+   const sdk = String(config.language ?? '');
+-  if (!sdk || !['typescript', 'python', 'go'].includes(sdk)) {
++  if (!sdk || !['typescript', 'python', 'go', 'rust'].includes(sdk)) {
+     return config;
+   }
+ 
+diff --git a/e2e/src/networks/networks.ts b/e2e/src/networks/networks.ts
+index b8e765f0..e7dfe9bc 100644
+--- a/e2e/src/networks/networks.ts
++++ b/e2e/src/networks/networks.ts
+@@ -136,9 +136,12 @@ function buildNetworkSet(mode: NetworkMode): NetworkSet {
+   const set = {} as NetworkSet;
+   for (const family of PROTOCOL_FAMILIES) {
+     const net = getCatalogNetwork(family, mode);
++    const caip2Override = process.env[
++      `${family.toUpperCase()}_${mode.toUpperCase()}_CAIP2`
++    ];
+     set[family] = {
+       name: net.name,
+-      caip2: net.caip2 as `${string}:${string}`,
++      caip2: (caip2Override ?? net.caip2) as `${string}:${string}`,
+       rpcUrl: resolveNetworkRpcUrl(family, mode),
+       ...(net.permit2Asset ? { permit2Asset: net.permit2Asset } : {}),
+     };
+diff --git a/e2e/src/ports.ts b/e2e/src/ports.ts
+index becc4e5b..cc308763 100644
+--- a/e2e/src/ports.ts
++++ b/e2e/src/ports.ts
+@@ -10,12 +10,15 @@ const FETCH_BLOCKED_PORTS = new Set([
+ ]);
+ 
+ /** Returns successive ports, skipping those blocked by Node.js fetch. */
+-export function createPortAllocator(startPort = 4022): () => number {
++export function createPortAllocator(startPort = 4022, endPort = 65535): () => number {
+   let next = startPort;
+   return () => {
+     while (FETCH_BLOCKED_PORTS.has(next)) {
+       next++;
+     }
++    if (next > endPort) {
++      throw new Error(`E2E port allocator exhausted configured range ${startPort}-${endPort}`);
++    }
+     return next++;
+   };
+ }
+diff --git a/e2e/test.ts b/e2e/test.ts
+index 13b7bbcd..bd635d25 100644
+--- a/e2e/test.ts
++++ b/e2e/test.ts
+@@ -1305,7 +1305,17 @@ async function runTest() {
+   }
+ 
+   let testResults: DetailedTestResult[] = [];
+-  const allocatePort = createPortAllocator(4022);
++  const portBase = Number.parseInt(process.env.E2E_PORT_BASE ?? '4022', 10);
++  const portLimit = Number.parseInt(process.env.E2E_PORT_LIMIT ?? '65535', 10);
++  if (!Number.isInteger(portBase) || portBase < 1 || portBase > 65535) {
++    errorLog(`❌ E2E_PORT_BASE must be an integer TCP port, got ${process.env.E2E_PORT_BASE ?? 'unset'}`);
++    process.exit(1);
++  }
++  if (!Number.isInteger(portLimit) || portLimit < portBase || portLimit > 65535) {
++    errorLog(`❌ E2E_PORT_LIMIT must be an integer TCP port at least E2E_PORT_BASE, got ${process.env.E2E_PORT_LIMIT ?? 'unset'}`);
++    process.exit(1);
++  }
++  const allocatePort = createPortAllocator(portBase, portLimit);
+ 
+   // Assign ports and start all facilitators
+   const facilitatorManagers = new Map<string, FacilitatorManager>();

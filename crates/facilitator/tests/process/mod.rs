@@ -51,7 +51,9 @@ pub const SVM_METRICS_PORT: u16 = 18_661;
 pub const SVM_FAILOVER_FORWARDER_PORT: u16 = 18_663;
 
 // solana-test-validator also binds RPC port + 1 (pubsub) and the faucet,
-// gossip and dynamic ports it is given.
+// gossip and dynamic ports it is given. The upstream x402 e2e driver
+// (e2e/upstream.sh) uses the whole 18650-18699 window and must not run
+// concurrently with these process-level tests.
 const fn validator_port(port: u16) -> bool {
     port == svm::RPC_PORT
         || port == svm::RPC_PORT + 1
