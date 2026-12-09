@@ -82,6 +82,12 @@ is likewise restricted to HTTP servers/clients; unused MCP components and the
 upstream TypeScript/Go/Python facilitators are not built because the only
 facilitator under test is the Rust product component.
 
+The driver always appends `localhost,127.0.0.1,::1` to both `NO_PROXY` and
+`no_proxy` so loopback chain, server, and facilitator traffic cannot be sent
+through a proxy. It does not hard-code a proxy: on a machine that needs one
+for package downloads, export `HTTP_PROXY` and `HTTPS_PROXY` explicitly before
+running the driver.
+
 ## Facilitator component contract
 
 The upstream harness has no product-specific bearer token, so the generated
@@ -97,10 +103,11 @@ sends SIGTERM, then SIGKILL five seconds later if the component has not exited.
 The harness stops components between scenarios, so the product is normally idle
 and exits at once. If a settlement were in flight, the forced kill would be a
 crash the product ledger is built to survive. The generated 400 ms RPC timeout
-makes the worst SVM RPC budget about 3.2 seconds; `settle.timeout` is 3.5
-seconds, and `settle.shutdown_grace` is 3.6 seconds so it exceeds that RPC
-budget as the product configuration requires. `run.sh` validates each generated
-file with `facilitator check --config` before starting `serve`.
+makes the worst SVM RPC budget 3.147 seconds; `settle.timeout` is 3.5 seconds,
+and `settle.shutdown_grace` is 3.6 seconds so it exceeds that RPC budget as the
+product configuration requires. `server.request_timeout` is 4 seconds so it
+exceeds the settle budget. `run.sh` validates each generated file with
+`facilitator check --config` before starting `serve`.
 
 ## Results
 
@@ -119,22 +126,62 @@ scenario, and is empty otherwise.
 
 `expected-failures.tsv` has the columns `route_regex`, `client_regex`,
 `server_regex`, `class`, and `reason`; `class` is `local-chain`, `upstream`,
-or `environment`. Regexes are full matches against the route, client, and
-server names. The file starts with no expectation rows. A matched failure is
-an expected failure; a matched pass is an unexpected pass and fails the run.
-The driver exits zero only when every unmatched scenario is verified and every
-matched scenario is not verified, regardless of upstream's own process exit
-code. `summary.txt` ends with counts of total, verified, expected-failure,
+`environment`, or `capability`. Regexes are applied with search semantics and
+the first matching row wins. For expectation matching only, the Next.js wrapper
+route `/api/<route>/withx402` is canonicalised to `<route>`; the summary still
+reports the concrete upstream endpoint path. A matched failure is an expected
+failure; a matched pass is an unexpected pass and fails the run. The driver
+exits zero only when every unmatched scenario is verified and every matched
+scenario is not verified, regardless of upstream's own process exit code.
+`summary.txt` ends with counts of total, verified, expected-failure,
 unexpected-failure, unexpected-pass, and false-harness-pass scenarios. A false
 harness pass is an upstream pass that fails the transaction/network
 verification.
 
-A scenario failure is classified as a product defect, an r402 defect, an
-upstream harness assumption, or a local-chain limitation before it is added
-to the expectations file. Permit2 failures caused only by the missing
-canonical contracts on fresh anvil are the expected local-chain limitation
-described above.
+The local TypeScript + Go + Python run has 486 scenarios in these groups:
 
-Current local results are recorded in the PR description rather than duplicated
-here; regenerate them with the command above when the harness or product
-changes.
+| Group | Routes | Clients/servers | Count | Class | Reason |
+| --- | --- | --- | ---: | --- | --- |
+| Verified EVM eip3009 | `/exact/evm/eip3009`, `/exact/evm/eip3009/upfront` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end settlement verified on `eip155:31337`. |
+| Permit2 | `/exact/evm/permit2*` | five EVM-capable client slots against all nine servers | 180 | `local-chain` | Canonical Permit2, the x402 permit2 proxy, and public Base Sepolia tokens are absent on fresh anvil; upstream `e2e/scripts/permit2-approval.ts` L39-61 hard-codes public tokens and L134-149 reads them before L163-170 filters the requested token. |
+| Go server SVM | `/exact/svm*` | all eight client slots against Go echo/gin/nethttp | 72 | `upstream` | `go/mechanisms/svm/exact/server/scheme.go` L114-123 resolves a default asset before honouring an explicit price; `default_assets.go` knows only public Solana networks. |
+| SVM splits | `/exact/svm/splits` | all eight client slots against Python and TypeScript servers | 48 | `capability` | r402 `Policy::max_splits` defaults to 0 and the product schema has no splits limit, so `/supported` carries no `maxSplits`; upstream servers correctly refuse split routes (`typescript/packages/mechanisms/svm/src/exact/splits.ts` L203-229). |
+| Other SVM | `/exact/svm`, `/exact/svm/upfront` | all eight client slots against Python and TypeScript servers | 96 | `upstream` | TypeScript, Go, and Python SVM clients accept only public Solana CAIP-2 identifiers (`typescript/packages/mechanisms/svm/src/constants.ts` L127-141, `go/mechanisms/svm/utils.go` L28-34 via `types.go` L498-500, `python/x402/mechanisms/svm/utils.py` L96-106). |
+
+In the recorded run the first errors match those classes. Permit2 rows stop in
+approval setup for `/permit2` and `/permit2/upfront`, and in revoke setup for
+the two gas-sponsored variants, before any client executes. Every Go-server SVM
+row logs `no default asset configured for network solana:<local>`. Every split
+row for a Python or TypeScript server is refused by that server with
+`split_count_exceeded: 1 splits, facilitator accepts 0`; clients then observe
+HTTP 500 or the missing settlement header. Every non-split SVM row for a
+Python or TypeScript server is rejected client-side as an unsupported local
+CAIP-2 network; the Go clients print only `{"success":false}`, but their SDK
+source path performs the same network validation before payload construction.
+
+The upstream clients' hard-coded network list means this matrix cannot exercise
+the product's SVM verify/settle path on local chains: a local validator's
+genesis-derived CAIP-2 network is rejected before any client builds a payment
+payload, although specification v2 §11.1 defines `network` as any CAIP-2
+`namespace:reference`. Impersonating devnet is not an acceptable workaround
+because r402 fences endpoints by genesis hash and the product is not weakened
+for a test. The product's own S1-S5 process tests cover real SVM settlement,
+RPC failover, and ATA sponsorship on `solana-test-validator`; the upstream
+matrix can cover its SVM path only on public devnet with funded keys, which is
+outside this lane.
+
+Upstream false passes are a harness defect, not product evidence.
+`e2e/src/proxy-base.ts` L164-190 treats exit code 0 plus any JSON line as
+process success, `e2e/src/clients/generic-client.ts` L62-69 forwards that
+without reading the JSON's own `success`, and `e2e/test.ts` L1701 uses only
+the outer process result. Consequently a client printing
+`{"success":false,"status_code":500}` with exit code 0 can be reported as
+`✅ Test passed`. The `verified` column is the matrix verdict.
+
+The owner's three spec-over-reference decisions are not exercised by this
+matrix: it has no Rust client or server, and no upstream component sends a
+malformed payment header or a duplicate settlement. Therefore it provides no
+evidence about malformed-header 400 handling, facilitator-internal settlement
+reconciliation, or `/supported` caching.
+
+Regenerate results with the command above when the harness or product changes.
