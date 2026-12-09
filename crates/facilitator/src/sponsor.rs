@@ -221,7 +221,7 @@ impl r402::svm::sponsor::SponsorBudget for SponsorStore {
             let network = network.clone();
             let payer = *payer;
             tokio::task::spawn_blocking(move || {
-                let mut guard = connection.lock().map_err(|_| poisoned_fault())?;
+                let mut guard = connection.lock().map_err(|_| charge_fault())?;
                 facilitator_core::sponsor::charge(
                     &mut *guard,
                     clock.as_ref(),
@@ -232,25 +232,17 @@ impl r402::svm::sponsor::SponsorBudget for SponsorStore {
                 )
             })
             .await
-            .map_err(|_| join_fault())?
+            .map_err(|_| charge_fault())?
         })
     }
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
-#[error("sponsorship store lock is poisoned")]
-struct Poisoned;
+#[error("sponsorship store charge failed")]
+struct ChargeFailed;
 
-fn poisoned_fault() -> Fault {
-    Fault::new(r402::core::error::FaultKind::Ledger, Poisoned)
-}
-
-#[derive(Clone, Copy, Debug, thiserror::Error)]
-#[error("sponsorship store task failed")]
-struct JoinFailed;
-
-fn join_fault() -> Fault {
-    Fault::new(r402::core::error::FaultKind::Task, JoinFailed)
+fn charge_fault() -> Fault {
+    Fault::new(r402::core::error::FaultKind::Ledger, ChargeFailed)
 }
 
 #[cfg(test)]
