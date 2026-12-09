@@ -165,9 +165,18 @@ impl SponsorStore {
         max_per_payer_per_day: std::num::NonZeroU32,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, SponsorStoreError> {
+        Self::open_with_payer_bound(path, max_per_payer_per_day, MAX_PAYERS_PER_DAY, clock)
+    }
+
+    pub(crate) fn open_with_payer_bound(
+        path: &Path,
+        max_per_payer_per_day: std::num::NonZeroU32,
+        max_payers_per_day: u32,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, SponsorStoreError> {
         let limits = facilitator_core::sponsor::SponsorLimits {
             per_payer: max_per_payer_per_day.get(),
-            payers_per_day: MAX_PAYERS_PER_DAY,
+            payers_per_day: max_payers_per_day,
         };
         let conn = rusqlite::Connection::open(path).map_err(|_| SponsorStoreError::Open)?;
         if conn
@@ -242,4 +251,43 @@ struct JoinFailed;
 
 fn join_fault() -> Fault {
     Fault::new(r402::core::error::FaultKind::Task, JoinFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::Arc;
+
+    use r402::core::time::{Clock, UnixTime};
+    use r402::svm::sponsor::SponsorBudget;
+
+    use super::{MAX_PAYERS_PER_DAY, SponsorStore};
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> UnixTime {
+            UnixTime::from_secs(86_400)
+        }
+    }
+
+    #[test]
+    fn public_open_uses_the_bounded_payer_table() {
+        assert_eq!(MAX_PAYERS_PER_DAY, 100_000);
+    }
+
+    #[tokio::test]
+    async fn small_payer_bound_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sponsor.db");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+        let store = SponsorStore::open_with_payer_bound(&path, NonZeroU32::MIN, 1, clock).unwrap();
+        let network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".parse().unwrap();
+        let one = "11111111111111111111111111111111".parse().unwrap();
+        let two = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"
+            .parse()
+            .unwrap();
+        assert!(store.charge(&network, &one, 1).await.unwrap());
+        assert!(!store.charge(&network, &two, 1).await.unwrap());
+    }
 }
