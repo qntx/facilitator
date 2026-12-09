@@ -15,7 +15,7 @@
 use r402::core::error::{Fault, FaultKind};
 use r402::core::network::Network;
 use r402::core::time::Clock;
-use r402_ledger_sql::{Access, Connection, Value};
+use r402_ledger_sql::{Access, Connection, StorageFault, Value};
 
 /// Maximum payer-window rows accepted in one UTC day.
 pub const MAX_PAYERS_PER_DAY: u32 = 100_000;
@@ -89,7 +89,25 @@ pub fn initialise<C: Connection>(conn: &mut C) -> Result<(), SponsorStoreError> 
     });
     match valid {
         Ok(true) => Ok(()),
-        Ok(false) | Err(_) => Err(SponsorStoreError::Schema),
+        Ok(false) => Err(SponsorStoreError::Schema),
+        Err(fault) => Err(initialise_fault(fault)),
+    }
+}
+
+const fn initialise_fault(fault: StorageFault) -> SponsorStoreError {
+    match fault {
+        StorageFault::Busy
+        | StorageFault::ReadOnly
+        | StorageFault::CannotOpen
+        | StorageFault::Io
+        | StorageFault::DiskFull
+        | StorageFault::QueueFull
+        | StorageFault::WriterStopped => SponsorStoreError::Open,
+        StorageFault::Corrupt
+        | StorageFault::Malformed
+        | StorageFault::Unstorable
+        | StorageFault::TokensExhausted
+        | StorageFault::Other => SponsorStoreError::Schema,
     }
 }
 
@@ -119,14 +137,14 @@ fn normalise_sql(sql: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn parse_u32(text: Option<&str>) -> Result<u32, r402_ledger_sql::StorageFault> {
+fn parse_u32(text: Option<&str>) -> Result<u32, StorageFault> {
     text.and_then(|value| value.parse::<u32>().ok())
-        .ok_or(r402_ledger_sql::StorageFault::Malformed)
+        .ok_or(StorageFault::Malformed)
 }
 
-fn parse_i64(text: Option<&str>) -> Result<i64, r402_ledger_sql::StorageFault> {
+fn parse_i64(text: Option<&str>) -> Result<i64, StorageFault> {
     text.and_then(|value| value.parse::<i64>().ok())
-        .ok_or(r402_ledger_sql::StorageFault::Malformed)
+        .ok_or(StorageFault::Malformed)
 }
 
 fn first_text(row: &[Option<String>]) -> Option<&str> {
@@ -155,7 +173,7 @@ pub fn charge<C: Connection>(
     let network_text = network.to_string();
     conn.transaction(Access::Write, |conn| {
         let day = i64::try_from(clock.now().as_secs() / 86_400)
-            .map_err(|_| r402_ledger_sql::StorageFault::Malformed)?;
+            .map_err(|_| StorageFault::Malformed)?;
         conn.execute("DELETE FROM charges WHERE day < ?", &[Value::Integer(day)])?;
         let rows = conn.query(
             "SELECT CAST(accounts AS TEXT) FROM charges WHERE day = ? AND network = ? AND payer = unhex(?)",
@@ -201,4 +219,80 @@ pub fn charge<C: Connection>(
         Ok(true)
     })
     .map_err(|_| charge_fault())
+}
+
+#[cfg(test)]
+mod tests {
+    use r402_ledger_sql::{Access, Connection, StorageFault, Value};
+
+    use super::{SponsorStoreError, initialise};
+
+    struct FaultConnection {
+        fault: StorageFault,
+    }
+
+    impl Connection for FaultConnection {
+        fn execute(&mut self, _sql: &str, _params: &[Value<'_>]) -> Result<usize, StorageFault> {
+            Err(self.fault)
+        }
+
+        fn query(
+            &mut self,
+            _sql: &str,
+            _params: &[Value<'_>],
+        ) -> Result<Vec<Vec<Option<String>>>, StorageFault> {
+            Err(self.fault)
+        }
+
+        fn transaction<T>(
+            &mut self,
+            _access: Access,
+            _body: impl FnOnce(&mut Self) -> Result<T, StorageFault>,
+        ) -> Result<T, StorageFault> {
+            Err(self.fault)
+        }
+
+        fn schema_version(&mut self) -> Result<i32, StorageFault> {
+            Err(self.fault)
+        }
+
+        fn set_schema_version(&mut self, _version: i32) -> Result<(), StorageFault> {
+            Err(self.fault)
+        }
+    }
+
+    fn initialise_error(fault: StorageFault) -> SponsorStoreError {
+        let mut connection = FaultConnection { fault };
+        initialise(&mut connection).expect_err("initialise must fail")
+    }
+
+    #[test]
+    fn initialise_maps_unusable_storage_to_open() {
+        for fault in [
+            StorageFault::Busy,
+            StorageFault::ReadOnly,
+            StorageFault::CannotOpen,
+            StorageFault::Io,
+            StorageFault::DiskFull,
+        ] {
+            assert!(
+                matches!(initialise_error(fault), SponsorStoreError::Open),
+                "{fault:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn initialise_maps_content_and_unknown_storage_faults_to_schema() {
+        for fault in [
+            StorageFault::Malformed,
+            StorageFault::Corrupt,
+            StorageFault::Other,
+        ] {
+            assert!(
+                matches!(initialise_error(fault), SponsorStoreError::Schema),
+                "{fault:?}"
+            );
+        }
+    }
 }
