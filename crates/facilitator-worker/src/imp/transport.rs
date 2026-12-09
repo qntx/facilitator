@@ -1,3 +1,5 @@
+#[cfg(feature = "ledger-contract")]
+use std::cell::RefCell;
 use std::time::Duration;
 
 use futures_channel::oneshot;
@@ -7,9 +9,6 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortSignal, Headers, ReadableStreamDefaultReader, RequestInit};
-
-#[cfg(feature = "ledger-contract")]
-use std::cell::RefCell;
 
 #[cfg(feature = "ledger-contract")]
 thread_local! {

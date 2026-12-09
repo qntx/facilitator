@@ -14,6 +14,7 @@ use r402::core::settlement::{
     SettledOutcome, SettlementKey, SettlementLedger,
 };
 use r402::core::time::Clock;
+use r402::transport::HttpTransport as _;
 use r402_ledger_sql::{InlineLedger, Ledger};
 use r402_testkit::differential::{Class, run, scenarios, schedules};
 use r402_testkit::fake::FakeMechanism;
@@ -26,7 +27,6 @@ use worker::{Context, DurableObject, Env, Method, Request, Response, State, even
 
 use crate::imp::ledger::{DurableSql, SendDurableSql};
 use crate::imp::transport::{FetchTransport, take_fetch_error_shapes};
-use r402::transport::HttpTransport as _;
 
 const MAX_BATCH: usize = 100;
 const SUITE_CAPACITY: usize = 8;
