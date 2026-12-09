@@ -76,9 +76,10 @@ section survives stripping; `run.sh worker` already does this.
   `[limits] ip_prefix_v4/v6, max_clients, trusted_proxy_hops` bound client-key
   memory and proxy handling; `[cors]` explicitly enables browser cross-origin
   access.
-- `limits.svm.ata_sponsorship` is enabled by the table's presence and requires
-  `path`; sponsorship without a per-payer budget is not configurable, so there
-  is no `enabled` flag.
+- `limits.svm.ata_sponsorship` is enabled by the table's presence. The native
+  edition requires `path`; the Workers edition refuses it and stores the budget
+  in the network object. Sponsorship without a per-payer budget is not
+  configurable, so there is no `enabled` flag.
 - C6 requires `shutdown_grace` to exceed the largest RPC call budget rather
   than merely reaching `settle.timeout`.
 - Secret files below systemd's `$CREDENTIALS_DIRECTORY` may carry the
@@ -138,9 +139,10 @@ section survives stripping; `run.sh worker` already does this.
   — nothing else. No protocol logic of its own.
 - The engine's `verify_timeout` is set from `settle.timeout` (one verify
   must fit inside the settle budget); it is not a configuration field.
-- ATA sponsorship state lives in the product's own SQLite file configured by
-  `limits.svm.ata_sponsorship.path`, never in r402's ledger file. SQL runs
-  through `r402_ledger_sql::Connection`.
+- Native ATA sponsorship state lives in the product's own SQLite file configured
+  by `limits.svm.ata_sponsorship.path`, never in r402's ledger file. Workers ATA
+  sponsorship state lives in the network object's Durable Object SQL storage.
+  SQL runs through `r402_ledger_sql::Connection`.
 - Per-key network scopes and rate limits run in r402's authorisation hook;
   product middleware performs only path gating, client-prefix limits and
   bearer authentication.
