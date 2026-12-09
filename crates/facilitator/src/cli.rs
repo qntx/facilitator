@@ -54,6 +54,9 @@ pub enum CliError {
     /// RPC endpoint loading failed.
     #[error("{0}")]
     Rpc(#[from] RpcLoadError),
+    /// The shared HTTP transport could not be built.
+    #[error("{0}")]
+    Transport(#[from] r402::transport::BuildError),
     /// Runtime wiring failed.
     #[error("wiring failed: {0}")]
     Wiring(#[from] crate::wiring::WiringError),
@@ -124,10 +127,28 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
         ));
     }
     if probe {
+        if let Some(sponsorship) = &config.limits.svm.ata_sponsorship {
+            let clock: std::sync::Arc<dyn r402::core::time::Clock> =
+                std::sync::Arc::new(r402::http::runtime::SystemClock);
+            if crate::sponsor::SponsorStore::open(
+                &sponsorship.path,
+                sponsorship.max_per_payer_per_day,
+                clock,
+            )
+            .is_err()
+            {
+                output.push("sponsorship store: failed\n".to_owned());
+                print_stdout(&output.concat())?;
+                return Err(CliError::ProbeFailed);
+            }
+            output.push("sponsorship store: ok\n".to_owned());
+        }
+        let transport = http_transport()?;
         let wired = crate::wiring::build(
             &config,
             &signers,
             endpoints,
+            &transport,
             std::sync::Arc::new(crate::metrics::MetricsObserver),
         )?;
         let readiness = crate::ready::Readiness::new(wired.ledger, wired.probes);
@@ -139,7 +160,11 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
         let mut failed = !snapshot.ledger;
         for network in &snapshot.networks {
             let chain = network.chain.as_str();
-            if !matches!(network.chain, crate::probe::Check::Ok) {
+            if network
+                .endpoints
+                .iter()
+                .any(|endpoint| !matches!(endpoint, crate::ready::Check::Ok))
+            {
                 failed = true;
             }
             let signer_text = network
@@ -163,9 +188,15 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
+            let endpoint_text = network
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
             output.push(format!(
-                "network {}: chain={} {}\n",
-                network.id, chain, signer_text
+                "network {}: chain={} endpoints={} {}\n",
+                network.id, chain, endpoint_text, signer_text
             ));
         }
         if failed {
@@ -175,6 +206,12 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
     }
     output.push("check: ok\n".to_owned());
     print_stdout(&output.concat())
+}
+
+fn http_transport() -> Result<std::sync::Arc<dyn r402::transport::HttpTransport>, CliError> {
+    let transport: std::sync::Arc<dyn r402::transport::HttpTransport> =
+        std::sync::Arc::new(r402::transport::ReqwestTransport::new()?);
+    Ok(transport)
 }
 
 fn print_stdout(output: &str) -> Result<(), CliError> {
@@ -188,10 +225,12 @@ fn print_stdout(output: &str) -> Result<(), CliError> {
 async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Exit, CliError> {
     let (config, signers, endpoints) = load_all(path, Mode { dev })?;
     let metrics_handle = crate::metrics::install()?;
+    let transport = http_transport()?;
     let wired = crate::wiring::build(
         &config,
         &signers,
         endpoints,
+        &transport,
         std::sync::Arc::new(crate::metrics::MetricsObserver),
     )?;
     let readiness = std::sync::Arc::new(crate::ready::Readiness::new(
@@ -222,7 +261,7 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
     }
     let request_timeout = settings.request_timeout;
     let app = crate::http::router(wired.facilitator.clone(), settings, ready.clone());
-    let metrics_app = crate::metrics::router(metrics_handle);
+    let metrics_app = crate::metrics::router(metrics_handle, wired.facilitator.clone());
     let sweep = wired.sqlite.map(crate::wiring::spawn_sweep);
     let plan = crate::lifecycle::ServePlan {
         app,

@@ -17,14 +17,14 @@ readme       = "README.md"
 [workspace.dependencies]
 # r402 is consumed as a git dependency pinned to a full commit until r402 1.0
 # ships on crates.io; the cutover PR replaces it with crates.io versions.
-r402         = { git = "https://github.com/qntx/r402", rev = "302fc13c3e316a6982959b8fcd5cfece886df1c6", default-features = false }
-r402-testkit = { git = "https://github.com/qntx/r402", rev = "302fc13c3e316a6982959b8fcd5cfece886df1c6", default-features = false }
+r402         = { git = "https://github.com/qntx/r402", rev = "2623045e506f2e9ff321d88e8f99a93d8ab74a72", default-features = false }
+r402-testkit = { git = "https://github.com/qntx/r402", rev = "2623045e506f2e9ff321d88e8f99a93d8ab74a72", default-features = false }
 
 tokio                       = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 axum                        = { version = "0.8.9", features = ["http1", "tokio"] }
 tower                       = { version = "0.5.3", features = ["util"] }
 tower-http                  = { version = "0.6.11", features = ["cors", "limit", "trace"] }
-serde                       = { version = "1.0.229", features = ["derive", "std"] }
+serde                       = { version = "1.0.230", features = ["derive", "std"] }
 serde_json                  = { version = "1.0.157" }
 toml                        = { version = "1.2.3", features = ["parse", "serde"] }
 clap                        = { version = "4.6.10", features = ["derive", "std", "help", "usage", "error-context"] }
@@ -39,16 +39,16 @@ subtle                      = { version = "2.6.1" }
 hex                         = { version = "0.4.3" }
 bs58                        = { version = "0.5.1" }
 url                         = { version = "2.5.9" }
-# Default features stay off: HTTP/2 feature unification breaks r402 Solana RPC against plaintext HTTP/1.1 validators.
-reqwest   = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+reqwest                     = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+thiserror                   = { version = "2.0.21", default-features = false, features = ["std"] }
+rusqlite                    = { version = "0.43.0", default-features = false, features = ["bundled"] }
+solana-address              = { version = "2.9.1", default-features = false, features = ["copy", "decode", "curve25519", "sha2", "std"] }
 
 # dev-only
 tempfile         = { version = "3.27.0" }
 solana-keypair   = { version = "=4.0.1" }
 alloy-primitives = { version = "1.7.3", default-features = false, features = ["std", "k256"] }
 alloy-sol-types  = { version = "1.7.3", default-features = false, features = ["std"] }
-rusqlite         = { version = "0.43.0", default-features = false, features = ["bundled"] }
 
 # A panic inside one settlement task must not kill a process that holds the
 # only ledger lease. Revisit after fuzzing.

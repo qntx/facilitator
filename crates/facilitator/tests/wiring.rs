@@ -24,7 +24,6 @@ mod tests {
 [server]
 listen = "127.0.0.1:8402"
 metrics_listen = "127.0.0.1:9402"
-max_body_bytes = 65536
 request_timeout = "30s"
 
 [settle]
@@ -61,7 +60,7 @@ id = "eip155:31337"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.evm]
 confirmations = 1
@@ -75,13 +74,17 @@ id = "solana:11111111111111111111111111111111"
 schemes = ["exact"]
 signers = ["svm-hot"]
 rpc = [{ url_env = "SVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.svm]
 commitment = "confirmed"
 max_compute_unit_price = 5000000
 min_native_balance = 100000000
 "#;
+
+    fn transport() -> Arc<dyn r402::transport::HttpTransport> {
+        Arc::new(r402::transport::ReqwestTransport::new().unwrap())
+    }
 
     fn fixture() -> (facilitator::config::Config, FakeEnv) {
         let svm = bs58::encode(Keypair::new_from_array([7u8; 32]).to_bytes()).into_string();
@@ -112,7 +115,14 @@ min_native_balance = 100000000
         let (config, env) = fixture();
         let signers = signer::load(&config, &env).unwrap();
         let rpc = rpc::load(&config, &env).unwrap();
-        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        let wired = wiring::build(
+            &config,
+            &signers,
+            rpc,
+            &transport(),
+            Arc::new(MetricsObserver),
+        )
+        .unwrap();
         assert_eq!(wired.probes.len(), 2);
         assert!(wired.sqlite.is_none());
         let supported = wired.facilitator.handle_supported();
@@ -141,7 +151,7 @@ id = "eip155:1"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.evm]
 confirmations = 1
@@ -156,7 +166,7 @@ id = "solana:22222222222222222222222222222222"
 schemes = ["exact"]
 signers = ["svm-hot"]
 rpc = [{ url_env = "SVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "1s"
 
 [network.svm]
 commitment = "confirmed"
@@ -175,7 +185,14 @@ min_native_balance = 100000000
         .unwrap();
         let signers = signer::load(&config, &env).unwrap();
         let rpc = rpc::load(&config, &env).unwrap();
-        let wired = wiring::build(&config, &signers, rpc, Arc::new(MetricsObserver)).unwrap();
+        let wired = wiring::build(
+            &config,
+            &signers,
+            rpc,
+            &transport(),
+            Arc::new(MetricsObserver),
+        )
+        .unwrap();
         assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 4);
     }
 
@@ -183,8 +200,14 @@ min_native_balance = 100000000
     fn wiring_errors_and_debug_output_redact_urls_and_keys() {
         let (config, env) = fixture();
         let signers = signer::load(&config, &env).unwrap();
-        let error =
-            wiring::build(&config, &signers, Vec::new(), Arc::new(MetricsObserver)).unwrap_err();
+        let error = wiring::build(
+            &config,
+            &signers,
+            Vec::new(),
+            &transport(),
+            Arc::new(MetricsObserver),
+        )
+        .unwrap_err();
         let rendered = format!("{error} {error:?}");
         assert!(!rendered.contains("secret-token"));
         assert!(!rendered.contains("password"));

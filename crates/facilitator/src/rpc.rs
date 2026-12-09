@@ -1,19 +1,60 @@
 //! Loading and validating RPC endpoint secrets.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use r402::core::network::Network;
 
 use crate::config::Config;
 use crate::secret::{Env, SecretError};
 
-/// One parsed EVM RPC endpoint and its secret URL.
-#[derive(Debug)]
-pub struct EvmRpcEndpoint {
-    /// Parsed redacted endpoint descriptor.
-    pub endpoint: r402::evm::rpc::RpcEndpoint,
-    /// Original endpoint URL.
-    pub url: crate::secret::Secret,
+pub(crate) const EVM_RPC_RETRIES: usize = 2;
+pub(crate) const EVM_BACKOFF_INITIAL: Duration = Duration::from_millis(100);
+pub(crate) const EVM_BACKOFF_MAX: Duration = Duration::from_secs(1);
+pub(crate) const SVM_RPC_READ_RETRIES: u8 = 2;
+pub(crate) const RPC_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+pub(crate) const SVM_READ_BACKOFF_BASE_MAX: Duration = Duration::from_millis(249);
+
+pub(crate) fn evm_rpc_config(timeout: Duration) -> r402::evm::rpc::RpcConfig {
+    r402::evm::rpc::RpcConfig {
+        timeout,
+        retries: EVM_RPC_RETRIES,
+        backoff_initial: EVM_BACKOFF_INITIAL,
+        backoff_max: EVM_BACKOFF_MAX,
+        max_response_bytes: RPC_MAX_RESPONSE_BYTES,
+        sleeper: Arc::new(r402::http::runtime::TokioRuntime),
+        entropy: Arc::new(r402::evm::entropy::OsEntropy),
+    }
+}
+
+pub(crate) fn svm_rpc_config(timeout: Duration) -> r402::svm::rpc::RpcConfig {
+    r402::svm::rpc::RpcConfig {
+        timeout,
+        read_retries: SVM_RPC_READ_RETRIES,
+        max_response_bytes: RPC_MAX_RESPONSE_BYTES,
+        sleeper: Arc::new(r402::http::runtime::TokioRuntime),
+    }
+}
+
+pub(crate) fn evm_max_retry_backoff() -> Option<Duration> {
+    let mut total = Duration::ZERO;
+    for attempt in 0..EVM_RPC_RETRIES {
+        let shift = u32::try_from(attempt).ok()?;
+        let multiplier = 1u32.checked_shl(shift)?;
+        let backoff = EVM_BACKOFF_INITIAL
+            .saturating_mul(multiplier)
+            .min(EVM_BACKOFF_MAX);
+        total = total.checked_add(backoff)?;
+    }
+    Some(total)
+}
+
+pub(crate) fn svm_max_retry_backoff() -> Option<Duration> {
+    let mut total = Duration::ZERO;
+    for attempt in 0..u32::from(SVM_RPC_READ_RETRIES) {
+        total = total.checked_add(SVM_READ_BACKOFF_BASE_MAX.checked_mul(attempt + 1)?)?;
+    }
+    Some(total)
 }
 
 /// Parsed endpoints of one network.
@@ -23,17 +64,15 @@ pub enum NetworkRpc {
     Evm {
         /// Network identifier.
         network: Network,
-        /// Parsed endpoints with their secret URLs.
-        endpoints: Vec<EvmRpcEndpoint>,
+        /// Parsed endpoints.
+        endpoints: Vec<r402::transport::Endpoint>,
     },
-    /// The single Solana endpoint and bounded client.
+    /// Solana endpoints in configured failover order.
     Svm {
         /// Network identifier.
         network: Network,
-        /// Bounded Solana RPC client.
-        client: Arc<r402::svm::rpc::RpcClient>,
-        /// Original endpoint URL.
-        url: crate::secret::Secret,
+        /// Parsed endpoints.
+        endpoints: Vec<r402::transport::Endpoint>,
     },
 }
 
@@ -50,8 +89,7 @@ impl NetworkRpc {
     #[must_use]
     pub const fn endpoint_count(&self) -> usize {
         match self {
-            Self::Evm { endpoints, .. } => endpoints.len(),
-            Self::Svm { .. } => 1,
+            Self::Evm { endpoints, .. } | Self::Svm { endpoints, .. } => endpoints.len(),
         }
     }
 }
@@ -79,7 +117,14 @@ pub enum RpcLoadError {
     },
 }
 
-/// Loads every RPC endpoint secret and parses it with the family-specific r402 type.
+const fn invalid_endpoint(network_index: usize, rpc_index: usize) -> RpcLoadError {
+    RpcLoadError::Invalid {
+        network_index,
+        rpc_index,
+    }
+}
+
+/// Loads every RPC endpoint secret and parses it as a redacted transport endpoint.
 ///
 /// # Errors
 /// Returns [`RpcLoadError`] without echoing endpoint contents.
@@ -87,7 +132,7 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Vec<NetworkRpc>, RpcLoadEr
     let mut networks = Vec::new();
     for (network_index, network) in config.network.iter().enumerate() {
         let mut evm_endpoints = Vec::new();
-        let mut svm = None;
+        let mut svm_endpoints = Vec::new();
         for (rpc_index, source) in network.rpc.iter().enumerate() {
             let secret_source = match source {
                 crate::config::RpcSource::UrlEnv(var) => {
@@ -106,20 +151,14 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Vec<NetworkRpc>, RpcLoadEr
                 })?;
             match network.family {
                 crate::config::Family::Evm(_) => {
-                    let endpoint = parse_evm(secret.as_str(), network_index, rpc_index)?;
-                    evm_endpoints.push(EvmRpcEndpoint {
-                        endpoint,
-                        url: secret,
-                    });
+                    let endpoint = r402::transport::Endpoint::parse(secret.as_str())
+                        .map_err(|_| invalid_endpoint(network_index, rpc_index))?;
+                    evm_endpoints.push(endpoint);
                 }
                 crate::config::Family::Svm(_) => {
-                    let client = parse_svm(
-                        secret.as_str(),
-                        network.rpc_timeout,
-                        network_index,
-                        rpc_index,
-                    )?;
-                    svm = Some((Arc::new(client), secret));
+                    let endpoint = r402::transport::Endpoint::parse(secret.as_str())
+                        .map_err(|_| invalid_endpoint(network_index, rpc_index))?;
+                    svm_endpoints.push(endpoint);
                 }
             }
         }
@@ -128,51 +167,12 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Vec<NetworkRpc>, RpcLoadEr
                 network: network.id.clone(),
                 endpoints: evm_endpoints,
             },
-            crate::config::Family::Svm(_) => {
-                let Some((client, url)) = svm else {
-                    return Err(RpcLoadError::Invalid {
-                        network_index,
-                        rpc_index: 0,
-                    });
-                };
-                NetworkRpc::Svm {
-                    network: network.id.clone(),
-                    client,
-                    url,
-                }
-            }
+            crate::config::Family::Svm(_) => NetworkRpc::Svm {
+                network: network.id.clone(),
+                endpoints: svm_endpoints,
+            },
         };
         networks.push(item);
     }
     Ok(networks)
-}
-fn parse_evm(
-    text: &str,
-    network_index: usize,
-    rpc_index: usize,
-) -> Result<r402::evm::rpc::RpcEndpoint, RpcLoadError> {
-    r402::evm::rpc::RpcEndpoint::parse(text).map_err(|_| RpcLoadError::Invalid {
-        network_index,
-        rpc_index,
-    })
-}
-
-fn parse_svm(
-    text: &str,
-    timeout: std::time::Duration,
-    network_index: usize,
-    rpc_index: usize,
-) -> Result<r402::svm::rpc::RpcClient, RpcLoadError> {
-    r402::svm::rpc::RpcClient::new(
-        text,
-        r402::svm::rpc::RpcConfig {
-            timeout,
-            read_retries: 2,
-            max_response_bytes: 1024 * 1024,
-        },
-    )
-    .map_err(|_| RpcLoadError::Invalid {
-        network_index,
-        rpc_index,
-    })
 }

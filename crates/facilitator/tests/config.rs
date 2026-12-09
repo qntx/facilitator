@@ -14,7 +14,7 @@ id = "eip155:31337"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "2s"
 
 [network.evm]
 confirmations = 1
@@ -29,7 +29,6 @@ min_native_balance = "10000000000000000"
 [server]
 listen = "127.0.0.1:8402"
 metrics_listen = "127.0.0.1:9402"
-max_body_bytes = 65536
 request_timeout = "30s"
 
 [settle]
@@ -61,9 +60,6 @@ ip_prefix_v6 = 64
 max_clients = 65536
 trusted_proxy_hops = 0
 
-[limits.svm.ata_sponsorship]
-enabled = false
-
 [signer.evm-hot]
 kind = "env"
 var = "EVM_KEY"
@@ -73,7 +69,7 @@ id = "eip155:31337"
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
-rpc_timeout = "5s"
+rpc_timeout = "2s"
 
 [network.evm]
 confirmations = 1
@@ -126,14 +122,6 @@ min_native_balance = "10000000000000000"
     }
 
     #[test]
-    fn c1_max_body_bytes_bound() {
-        let boundary = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262144");
-        accept(&boundary);
-        let text = BASELINE.replace("max_body_bytes = 65536", "max_body_bytes = 262145");
-        assert!(matches!(refuse(&text), ConfigError::MaxBodyBytes));
-    }
-
-    #[test]
     fn c2_request_timeout_exceeds_settle_timeout() {
         let boundary =
             BASELINE.replace("request_timeout = \"30s\"", "request_timeout = \"20001ms\"");
@@ -152,13 +140,34 @@ min_native_balance = "10000000000000000"
 
     #[test]
     fn c4_rpc_budget_fits_settle_timeout() {
-        let timeout = BASELINE.replace("rpc_timeout = \"5s\"", "rpc_timeout = \"6s\"");
-        let boundary = timeout.replacen("timeout = \"20s\"", "timeout = \"20001ms\"", 1);
+        let timeout = BASELINE
+            .replace("rpc_timeout = \"2s\"", "rpc_timeout = \"6s\"")
+            .replace("request_timeout = \"30s\"", "request_timeout = \"40s\"")
+            .replace("shutdown_grace = \"25s\"", "shutdown_grace = \"37s\"");
+        let boundary = timeout.replacen("timeout = \"20s\"", "timeout = \"36301ms\"", 1);
         accept(&boundary);
         assert!(matches!(
             refuse(&timeout),
             ConfigError::RpcBudget { index: 0 }
         ));
+    }
+
+    #[test]
+    fn c4_rpc_send_budget_dominates_many_endpoints() {
+        let endpoints = (1..=7)
+            .map(|index| format!("{{ url_env = \"EVM_RPC_{index}\" }}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let many = BASELINE
+            .replace(
+                "rpc = [{ url_env = \"EVM_RPC\" }]",
+                &format!("rpc = [{endpoints}]"),
+            )
+            .replace("request_timeout = \"30s\"", "request_timeout = \"40s\"")
+            .replace("shutdown_grace = \"25s\"", "shutdown_grace = \"28001ms\"");
+        let boundary = many.replacen("timeout = \"20s\"", "timeout = \"28001ms\"", 1);
+        accept(&boundary);
+        assert!(matches!(refuse(&many), ConfigError::RpcBudget { index: 0 }));
     }
 
     #[test]
@@ -171,9 +180,9 @@ min_native_balance = "10000000000000000"
 
     #[test]
     fn c6_shutdown_grace_exceeds_rpc_budget() {
-        let boundary = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"17001ms\"");
+        let boundary = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"12301ms\"");
         accept(&boundary);
-        let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"17s\"");
+        let text = BASELINE.replace("shutdown_grace = \"25s\"", "shutdown_grace = \"12300ms\"");
         assert!(matches!(
             refuse(&text),
             ConfigError::ShutdownGraceBelowRpcBudget { index: 0 }
@@ -331,7 +340,7 @@ min_native_balance = "10000000000000000"
 
     fn solana_network(signers: &str, rpc: &str) -> String {
         format!(
-            "\n[[network]]\nid=\"solana:11111111111111111111111111111111\"\nschemes=[\"exact\"]\nsigners=[{signers}]\nrpc=[{rpc}]\nrpc_timeout=\"5s\"\n\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
+            "\n[[network]]\nid=\"solana:11111111111111111111111111111111\"\nschemes=[\"exact\"]\nsigners=[{signers}]\nrpc=[{rpc}]\nrpc_timeout=\"2s\"\n\n[network.svm]\ncommitment=\"confirmed\"\nmax_compute_unit_price=5000000\nmin_native_balance=100000000\n"
         )
     }
 
@@ -349,7 +358,7 @@ min_native_balance = "10000000000000000"
     }
 
     #[test]
-    fn c16_rpc_nonempty_and_solana_singleton() {
+    fn c16_rpc_nonempty_and_solana_failover_list() {
         accept(BASELINE);
         let empty = BASELINE.replace("rpc = [{ url_env = \"EVM_RPC\" }]", "rpc = []");
         assert!(matches!(refuse(&empty), ConfigError::EmptyRpc { index: 0 }));
@@ -361,7 +370,7 @@ min_native_balance = "10000000000000000"
                 "{ url_env = \"SVM_RPC\" }, { url_env = \"SVM_RPC_TWO\" }"
             )
         );
-        refuse_parse(&text, "solana network rpc must contain exactly one entry");
+        accept(&text);
     }
 
     #[test]
@@ -473,9 +482,50 @@ min_native_balance = "10000000000000000"
 
     #[test]
     fn svm_limits_default_to_disabled() {
-        let text = BASELINE.replace("\n[limits.svm.ata_sponsorship]\nenabled = false\n", "");
-        let parsed = parse(&text).unwrap();
-        assert!(!parsed.limits.svm.ata_sponsorship.enabled);
+        let parsed = parse(BASELINE).unwrap();
+        assert!(parsed.limits.svm.ata_sponsorship.is_none());
+    }
+
+    #[test]
+    fn c22_c23_sponsorship_requires_solana_and_distinct_path() {
+        let sponsorship = "\n[limits.svm.ata_sponsorship]\nmax_per_payer_per_day = 3\npath = \"sponsorship.db\"\n";
+        assert!(matches!(
+            refuse(&format!("{BASELINE}{sponsorship}")),
+            ConfigError::SponsorshipWithoutSolana
+        ));
+        let signer = "\n[signer.svm-hot]\nkind = \"env\"\nvar = \"SVM_KEY\"\n";
+        let network = solana_network("\"svm-hot\"", "{ url_env = \"SVM_RPC\" }");
+        let text = format!("{BASELINE}{signer}{network}{sponsorship}");
+        accept(&text);
+        let same_path = text.replace("path = \"sponsorship.db\"", "path = \"ledger.db\"");
+        assert!(matches!(
+            refuse(&same_path),
+            ConfigError::SponsorshipLedgerPath
+        ));
+    }
+
+    #[test]
+    fn c24_network_references_match_family_rules() {
+        let max_evm = BASELINE.replace("eip155:31337", "eip155:18446744073709551615");
+        accept(&max_evm);
+        let overflowing_evm = BASELINE.replace("eip155:31337", "eip155:18446744073709551616");
+        assert!(matches!(
+            refuse(&overflowing_evm),
+            ConfigError::NetworkReference { index: 0 }
+        ));
+
+        let signer = "\n[signer.svm-hot]\nkind = \"env\"\nvar = \"SVM_KEY\"\n";
+        let network = solana_network("\"svm-hot\"", "{ url_env = \"SVM_RPC\" }");
+        let valid = format!("{BASELINE}{signer}{network}");
+        accept(&valid);
+        let short = valid.replace(
+            "11111111111111111111111111111111",
+            "1111111111111111111111111111111",
+        );
+        assert!(matches!(
+            refuse(&short),
+            ConfigError::NetworkReference { index: 1 }
+        ));
     }
 
     #[test]

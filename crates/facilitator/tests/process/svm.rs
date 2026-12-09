@@ -18,6 +18,7 @@ use r402::svm::client::{ClientConfig, ExactSvmClient};
 use r402::svm::rpc::{RpcClient, RpcConfig};
 use r402::svm::server::ExactSvmServer;
 use r402::svm::signer::LocalSigner;
+use r402::transport::Endpoint;
 use serde_json::{Value, json};
 
 use super::{SVM_API_PORT, SVM_METRICS_PORT};
@@ -148,6 +149,41 @@ fn json_last_line(text: &str) -> Value {
     serde_json::from_str(text.lines().last().unwrap()).unwrap()
 }
 
+pub fn token_account(validator: &Validator, cli_config: &Path, mint: &str, owner: &str) -> String {
+    let out = run(validator
+        .tool("spl-token")
+        .arg("-C")
+        .arg(cli_config)
+        .arg("address")
+        .arg("--verbose")
+        .arg("--owner")
+        .arg(owner)
+        .arg("--token")
+        .arg(mint)
+        .arg("--output")
+        .arg("json-compact"));
+    json_last_line(&out)["associatedTokenAddress"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+pub fn new_keypair(validator: &Validator, root: &Path, name: &str) -> (PathBuf, String) {
+    let path = root.join(format!("{name}.json"));
+    run(validator
+        .tool("solana-keygen")
+        .arg("new")
+        .arg("--no-bip39-passphrase")
+        .arg("--force")
+        .arg("-o")
+        .arg(&path));
+    super::set_file_mode(&path, 0o600);
+    let public = run(validator.tool("solana-keygen").arg("pubkey").arg(&path))
+        .trim()
+        .to_owned();
+    (path, public)
+}
+
 pub struct SvmChain {
     pub validator: Validator,
     pub cli_config: PathBuf,
@@ -225,26 +261,8 @@ impl SvmChain {
             .as_str()
             .unwrap()
             .to_owned();
-        let ata = |owner: &str| {
-            let out = run(validator
-                .tool("spl-token")
-                .arg("-C")
-                .arg(&cli_config)
-                .arg("address")
-                .arg("--verbose")
-                .arg("--owner")
-                .arg(owner)
-                .arg("--token")
-                .arg(&mint)
-                .arg("--output")
-                .arg("json-compact"));
-            json_last_line(&out)["associatedTokenAddress"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        let client_ata = ata(&client);
-        let merchant_ata = ata(&merchant);
+        let client_ata = token_account(&validator, &cli_config, &mint, &client);
+        let merchant_ata = token_account(&validator, &cli_config, &mint, &merchant);
         run(validator
             .tool("spl-token")
             .arg("-C")
@@ -341,15 +359,14 @@ pub fn svm_config(network: &str) -> String {
 [server]
 listen = "127.0.0.1:{SVM_API_PORT}"
 metrics_listen = "127.0.0.1:{SVM_METRICS_PORT}"
-max_body_bytes = 65536
-request_timeout = "11s"
+request_timeout = "25s"
 
 [settle]
-timeout = "10s"
+timeout = "20s"
 backoff_initial = "100ms"
 backoff_max = "1s"
 max_in_flight = 32
-shutdown_grace = "4s"
+shutdown_grace = "8s"
 
 [ledger]
 backend = "sqlite"
@@ -375,9 +392,6 @@ ip_prefix_v6 = 64
 max_clients = 1000
 trusted_proxy_hops = 0
 
-[limits.svm.ata_sponsorship]
-enabled = false
-
 [signer.svm-hot]
 kind = "file"
 path = "keys/fee-payer.json"
@@ -386,7 +400,7 @@ path = "keys/fee-payer.json"
 id = "{network}"
 schemes = ["exact"]
 signers = ["svm-hot"]
-rpc = [{{ url_env = "PROCESS_SVM_RPC_URL" }}]
+rpc = [{{ url_env = "PROCESS_SVM_RPC_URL" }}, {{ url_env = "PROCESS_SVM_RPC_URL_2" }}]
 rpc_timeout = "1s"
 
 [network.svm]
@@ -414,6 +428,11 @@ pub fn write_svm_config(root: &Path, chain: &SvmChain, network: &str) -> PathBuf
     path
 }
 
+pub fn secret_b58(path: &Path) -> String {
+    let bytes: Vec<u8> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    bs58::encode(bytes).into_string()
+}
+
 pub struct SvmPayments {
     pub remote: Arc<RemoteFacilitator>,
     pub server: ResourceServer,
@@ -423,6 +442,10 @@ pub struct SvmPayments {
 
 impl SvmPayments {
     pub async fn new(chain: &SvmChain, api_url: &str) -> Self {
+        Self::with_client_secret(chain, api_url, &chain.client_secret_b58()).await
+    }
+
+    pub async fn with_client_secret(chain: &SvmChain, api_url: &str, secret: &str) -> Self {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::AUTHORIZATION,
@@ -434,9 +457,10 @@ impl SvmPayments {
             .default_headers(headers)
             .build()
             .unwrap();
-        let remote = Arc::new(RemoteFacilitator::with_client(
+        let remote = Arc::new(RemoteFacilitator::new(
             api_url.parse().unwrap(),
-            http,
+            Arc::new(r402::transport::ReqwestTransport::with_client(http)),
+            Arc::new(TokioRuntime),
             RemoteConfig::default(),
         ));
         let port: Arc<dyn r402::server::FacilitatorPort> = Arc::<RemoteFacilitator>::clone(&remote);
@@ -448,7 +472,7 @@ impl SvmPayments {
                 amount: Amount::from(AMOUNT),
             }),
             pay_to: chain.merchant.clone(),
-            max_timeout_seconds: 60,
+            max_timeout_seconds: 300,
             extra: None,
         };
         let route = Route {
@@ -475,8 +499,17 @@ impl SvmPayments {
         .build()
         .unwrap();
         let signer: Arc<dyn r402::svm::signer::Signer> =
-            Arc::new(LocalSigner::from_base58(&chain.client_secret_b58()).unwrap());
-        let rpc = Arc::new(RpcClient::new(&chain.validator.url, RpcConfig::default()).unwrap());
+            Arc::new(LocalSigner::from_base58(secret).unwrap());
+        let network = chain.network.parse().unwrap();
+        let endpoint = Endpoint::parse(&chain.validator.url).unwrap();
+        let transport = Arc::new(r402::transport::ReqwestTransport::new().unwrap());
+        let config = RpcConfig {
+            timeout: Duration::from_secs(10),
+            read_retries: 2,
+            max_response_bytes: 1024 * 1024,
+            sleeper: Arc::new(TokioRuntime),
+        };
+        let rpc = Arc::new(RpcClient::new(&network, vec![endpoint], transport, config).unwrap());
         let mechanism: Arc<dyn ClientMechanism> =
             Arc::new(ExactSvmClient::new(signer, rpc, ClientConfig::default()).unwrap());
         let client = Client::builder(Arc::new(SystemClock))
@@ -493,7 +526,20 @@ impl SvmPayments {
     }
 
     pub async fn request(&self) -> PaymentRequest {
-        let payment = self.client.pay("process", &self.required).await.unwrap();
+        let recipient = self.required.accepts[0].pay_to.clone();
+        self.request_for(&recipient, false).await
+    }
+
+    pub async fn request_for(&self, recipient: &str, ata_required: bool) -> PaymentRequest {
+        let mut required = self.required.clone();
+        let requirements = &mut required.accepts[0];
+        requirements.pay_to = recipient.to_owned();
+        if ata_required {
+            let mut extra = requirements.extra.take().unwrap_or_default();
+            extra.insert("ataCreationRequired".to_owned(), json!(true));
+            requirements.extra = Some(extra);
+        }
+        let payment = self.client.pay("process", &required).await.unwrap();
         let requirements: PaymentRequirements = payment.requirements.clone();
         PaymentRequest {
             x402_version: X402Version,

@@ -39,9 +39,41 @@ pub const EVM_API_PORT: u16 = 18_651;
 pub const EVM_METRICS_PORT: u16 = 18_652;
 pub const EVM_SELLER_PORT: u16 = 18_653;
 pub const EVM_SECOND_ANVIL_PORT: u16 = 18_654;
+pub const EVM_DELAYED_RPC_PORT: u16 = 18_655;
 
 pub const SVM_API_PORT: u16 = 18_660;
 pub const SVM_METRICS_PORT: u16 = 18_661;
+pub const SVM_FAILOVER_FORWARDER_PORT: u16 = 18_663;
+
+// solana-test-validator also binds RPC port + 1 (pubsub) and the faucet,
+// gossip and dynamic ports it is given.
+const fn validator_port(port: u16) -> bool {
+    port == svm::RPC_PORT
+        || port == svm::RPC_PORT + 1
+        || port == svm::FAUCET_PORT
+        || port == svm::GOSSIP_PORT
+        || (port >= 18_670 && port <= 18_699)
+}
+
+const fn not_validator_port(port: u16) {
+    assert!(
+        !validator_port(port),
+        "process test port collides with solana-test-validator"
+    );
+}
+
+const _: () = {
+    not_validator_port(EVM_ANVIL_PORT);
+    not_validator_port(EVM_API_PORT);
+    not_validator_port(EVM_METRICS_PORT);
+    not_validator_port(EVM_SELLER_PORT);
+    not_validator_port(EVM_SECOND_ANVIL_PORT);
+    not_validator_port(EVM_DELAYED_RPC_PORT);
+    not_validator_port(SVM_API_PORT);
+    not_validator_port(SVM_METRICS_PORT);
+    not_validator_port(svm::SELLER_PORT);
+    not_validator_port(SVM_FAILOVER_FORWARDER_PORT);
+};
 
 pub fn chains_required() -> bool {
     std::env::var("FACILITATOR_REQUIRE_CHAINS").ok().as_deref() == Some("1")

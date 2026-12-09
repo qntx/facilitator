@@ -21,6 +21,42 @@ It runs, in CI order: `fmt-check`, `taplo`, `lint`, `test`, `features`,
 `.github/nightly-toolchain` is bumped by a maintainer pull request that
 also fixes any new lints.
 
+## Deviations from the product design
+
+- Process-level chain tests live in `crates/facilitator/tests/` because they
+  need `CARGO_BIN_EXE_facilitator`.
+- `[[network]].rpc` entries have no `weight`: r402 provides ordered failover
+  only.
+- `[network.evm] legacy/gas_cap/max_priority_fee_per_gas` bound transaction
+  shape and chain fees; `[network.svm] max_compute_unit_price` bounds priority
+  fees; `[ledger] capacity/busy_timeout` bound memory and writer waits;
+  `[limits] ip_prefix_v4/v6, max_clients, trusted_proxy_hops` bound client-key
+  memory and proxy handling; `[cors]` explicitly enables browser cross-origin
+  access.
+- `limits.svm.ata_sponsorship` is enabled by the table's presence and requires
+  `path`; sponsorship without a per-payer budget is not configurable, so there
+  is no `enabled` flag.
+- C6 requires `shutdown_grace` to exceed the largest RPC call budget rather
+  than merely reaching `settle.timeout`.
+- `auth.key[*].sha256` is exempt from the 64-hex literal-secret rule because
+  it is a digest of the bearer token, not the token.
+- `/supported` requires authentication but has no scope check and is not
+  charged to the per-key limit; it is static and cheap.
+- 401, client-prefix 429, `clients_full` 429 and 404 have product response
+  bodies; 403, per-key 429 and 413 use r402's response shapes. The product
+  adds the per-key `Retry-After` header because r402's `Denial` cannot carry
+  that value.
+- `/healthz` stays 200 while draining because it is process liveness, not
+  traffic readiness.
+- A second termination signal exits with code 1 instead of waiting for the
+  graceful drain.
+- Kill/restart durability scenarios run on EVM only; SVM process tests cover
+  end-to-end settlement, failover and sponsorship instead.
+- At startup a wrong-chain endpoint is fatal, while an individually
+  unreachable endpoint is a warning when another endpoint of that network
+  proved identity. `check --probe` is stricter and fails when any endpoint is
+  not `ok`.
+
 ## Invariants no check enforces
 
 - `#![forbid(unsafe_code)]` lives in the crate root. No `unwrap`, `expect`,
@@ -31,12 +67,17 @@ also fixes any new lints.
   by `tools/readme.py`, never hand-written.
 - Every dependency is declared in `[workspace.dependencies]` and was
   published at least seven days before 2026-12-07 (on or before 2026-11-30).
+  Exceptions: `serde_json` 1.0.157, and `serde`, `serde_core`,
+  `serde_derive` 1.0.230 (every release satisfying r402's `^1.0.229`
+  other than 1.0.230 is yanked).
 - Key material and RPC URLs never appear in `Debug`, `Display`, logs,
   metrics or errors. `Secret` has no `Display` and a redacted `Debug`;
   `Rejection` and `Fault` sources never carry RPC URLs, keys or upstream
   bodies onto the wire.
 - Every collection reachable from the network is bounded. Every network
   call has a timeout. No lock is held across `.await`.
+- One `ReqwestTransport` per process, built at command entry and shared by
+  every RPC provider.
 - Tests that bind sockets use 127.0.0.1 ports 18600–18649 for crate
   tests and 18650–18699 for process-level chain tests. Prefer in-memory
   `Router::oneshot` tests when no socket is needed. `#[allow]` needs a
@@ -47,18 +88,11 @@ also fixes any new lints.
   — nothing else. No protocol logic of its own.
 - The engine's `verify_timeout` is set from `settle.timeout` (one verify
   must fit inside the settle budget); it is not a configuration field.
-- Solana `[[network]].rpc` is exactly one entry: `r402_svm::rpc::RpcClient`
-  takes a single URL, so failover is configured at the load balancer in
-  front of the facilitator, not in the file.
-- ATA sponsorship has no per-payer budget: sponsorship is decided inside
-  the mechanism and the product never sees the payer before verification.
-  `limits.svm.ata_sponsorship.max_per_payer_per_day` is absent from the
-  schema (not accepted and ignored); `enabled` maps to
-  `Policy::ata_creation_sponsored`.
-- The chain-identity and signer-balance probes live in `probe.rs` because
-  r402's provider traits expose only what verification and settlement need.
-  The module is deleted when r402 adds `chain_id`, `balance` and
-  `genesis_hash` to its provider traits.
+- ATA sponsorship state lives in the product's own SQLite file configured by
+  `limits.svm.ata_sponsorship.path`, never in r402's ledger file.
+- Per-key network scopes and rate limits run in r402's authorisation hook;
+  product middleware performs only path gating, client-prefix limits and
+  bearer authentication.
 - `panic = "abort"` is dropped from the release profile: a panic inside
   one settlement task must not kill a process holding the only ledger
   lease. Revisit after fuzzing.

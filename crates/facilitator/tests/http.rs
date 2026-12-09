@@ -21,7 +21,7 @@ mod tests {
     use axum::http::{Request, StatusCode, header};
     use facilitator::http::{HttpKey, HttpSettings, ReadyHandle, router as product_router};
     use facilitator::metrics::MetricsObserver;
-    use facilitator::probe::Check;
+    use facilitator::ready::Check;
     use facilitator::ready::{NetworkSnapshot, Snapshot};
     use r402::core::ledger::MemoryLedger;
     use r402::core::network::NetworkPattern;
@@ -66,7 +66,10 @@ mod tests {
             max_in_flight: 10,
         })
         .register(
-            [NetworkPattern::Exact("fake:1".parse().unwrap())],
+            [
+                NetworkPattern::Exact("fake:1".parse().unwrap()),
+                NetworkPattern::Exact("fake:2".parse().unwrap()),
+            ],
             Arc::new(FakeMechanism::scripted(&[ChainScript::confirmed()]).unwrap()),
         )
         .observer(Arc::new(MetricsObserver))
@@ -77,7 +80,6 @@ mod tests {
     fn settings() -> HttpSettings {
         HttpSettings {
             request_timeout: Duration::from_secs(2),
-            max_body_bytes: 65_536,
             anonymous: false,
             keys: vec![HttpKey {
                 id: "key".to_owned(),
@@ -92,7 +94,6 @@ mod tests {
             max_clients: 100,
             trusted_proxy_hops: 0,
             cors_origins: Vec::new(),
-            networks: BTreeSet::from(["fake:1".to_owned()]),
         }
     }
 
@@ -103,6 +104,7 @@ mod tests {
                 id: "fake:1".to_owned(),
                 ready: true,
                 chain: Check::Ok,
+                endpoints: vec![Check::Ok],
                 signers: Vec::new(),
             }],
         };
@@ -213,10 +215,20 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(
-            String::from_utf8(body)
-                .unwrap()
-                .contains("forbidden_network")
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body.get("isValid").and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            body.get("invalidReason")
+                .and_then(serde_json::Value::as_str),
+            Some("unexpected_verify_error")
+        );
+        assert_eq!(
+            body.get("invalidMessage")
+                .and_then(serde_json::Value::as_str),
+            Some("forbidden_network")
         );
 
         let (status, _, _) = response(
@@ -231,6 +243,32 @@ mod tests {
         let (status, _, _) =
             response(app(wildcard), request("/verify", payment(), Some("token"))).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn out_of_scope_denial_does_not_spend_the_key_allowance() {
+        let mut limited = settings();
+        limited.keys[0].rate = NonZeroU32::new(1).unwrap();
+        let router = app(limited);
+        let mut foreign: serde_json::Value = serde_json::from_slice(&payment()).unwrap();
+        foreign["paymentRequirements"]["network"] = "fake:2".into();
+        let (status, _, _) = response(
+            router.clone(),
+            request("/verify", foreign.to_string().into_bytes(), Some("token")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) =
+            response(router.clone(), request("/verify", payment(), Some("token"))).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        let supported = Request::builder()
+            .method("GET")
+            .uri("/supported")
+            .header("authorization", "Bearer token")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(response(router, supported).await.0, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -273,7 +311,7 @@ mod tests {
                 .header("access-control-request-method", "POST")
                 .header(
                     "access-control-request-headers",
-                    "authorization,idempotency-key",
+                    "authorization,content-type,idempotency-key",
                 )
                 .body(Body::empty())
                 .unwrap()
@@ -296,8 +334,12 @@ mod tests {
             .to_str()
             .unwrap()
             .to_ascii_lowercase();
-        assert!(allowed.contains("authorization"));
-        assert!(allowed.contains("idempotency-key"));
+        let allowed = allowed.split(',').map(str::trim).collect::<BTreeSet<_>>();
+        assert_eq!(
+            allowed,
+            BTreeSet::from(["authorization", "content-type", "idempotency-key"])
+        );
+        assert!(!headers.contains_key("access-control-expose-headers"));
         let (_, headers, _) = response(router, preflight("https://other.example")).await;
         assert!(!headers.contains_key("access-control-allow-origin"));
     }
@@ -347,7 +389,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_body_unknown_paths_and_ops_routes() {
         let router = app(settings());
-        let big = vec![b'x'; 65_537];
+        let big = vec![b'x'; r402::core::limits::MAX_JSON_BYTES + 1];
         assert_eq!(
             response(router.clone(), request("/verify", big, Some("token")))
                 .await
@@ -555,8 +597,9 @@ mod tests {
         assert!(rendered.contains("facilitator_requests_total"));
         assert!(rendered.contains("facilitator_refusals_total"));
         assert!(rendered.contains("operation=\"verify\""));
+        assert!(rendered.contains("outcome=\"accepted\""));
         assert!(rendered.contains("network=\"fake:1\""));
-        assert!(rendered.contains("scheme=\"other\""));
+        assert!(rendered.contains("scheme=\"fake\""), "{rendered}");
         assert!(rendered.contains("reason=\"unauthorized\""));
     }
 

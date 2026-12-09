@@ -6,8 +6,6 @@
 listen = "127.0.0.1:8402"
 # Prometheus metrics bind address; FACILITATOR_METRICS_LISTEN overrides it.
 metrics_listen = "127.0.0.1:9402"
-# Maximum x402 request body size, bounded above by r402's JSON decoder limit.
-max_body_bytes = 65536
 # End-to-end HTTP request timeout; must exceed the settlement timeout.
 request_timeout = "30s"
 
@@ -71,9 +69,14 @@ max_clients = 65536
 # Number of trusted proxy hops used when reading X-Forwarded-For.
 trusted_proxy_hops = 0
 
-[limits.svm.ata_sponsorship]
-# Whether recipient associated-token-account creation is sponsor-funded.
-enabled = false
+# ATA sponsorship is off because this example has no [limits.svm.ata_sponsorship]
+# table. To enable it on a deployment with Solana networks, add for example:
+# [limits.svm.ata_sponsorship]
+# max_per_payer_per_day = 3
+# path = "/var/lib/facilitator/sponsorship.db"
+# Granted charges are durable before the answer and are never refunded, so at
+# most this many ATA creations per payer are sponsored per UTC day across
+# restarts and same-host processes sharing the file.
 
 # CORS is off because this example has no [cors] table. To enable it, add:
 # [cors]
@@ -99,7 +102,7 @@ signers = ["evm-hot"]
 # Ordered failover endpoints; URLs are secrets, never literals.
 rpc = [{ url_file = "/run/secrets/base-rpc-1" }, { url_file = "/run/secrets/base-rpc-2" }]
 # Timeout of one RPC call before r402 retry and failover behavior.
-rpc_timeout = "5s"
+rpc_timeout = "2s"
 
 [network.evm]
 # Confirmations required before a transaction counts as settled.
@@ -120,9 +123,9 @@ min_native_balance = "10000000000000000"
 id      = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 schemes = ["exact"]
 signers = ["svm-hot"]
-# Solana has exactly one endpoint; failover belongs in front of the service.
-rpc         = [{ url_file = "/run/secrets/solana-rpc" }]
-rpc_timeout = "5s"
+# Ordered failover endpoints; every endpoint must serve the configured genesis hash.
+rpc         = [{ url_file = "/run/secrets/solana-rpc-1" }, { url_file = "/run/secrets/solana-rpc-2" }]
+rpc_timeout = "2s"
 
 [network.svm]
 # Commitment used for verification and settlement observations.

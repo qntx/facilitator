@@ -128,15 +128,14 @@ mod tests {
 [server]
 listen = "127.0.0.1:{api_port}"
 metrics_listen = "127.0.0.1:{metrics_port}"
-max_body_bytes = 65536
-request_timeout = "7s"
+request_timeout = "8s"
 
 [settle]
-timeout = "6s"
+timeout = "7s"
 backoff_initial = "100ms"
 backoff_max = "1s"
 max_in_flight = 16
-shutdown_grace = "6s"
+shutdown_grace = "7s"
 
 [ledger]
 {ledger}

@@ -11,10 +11,12 @@ use r402::facilitator::{Facilitator, FacilitatorBuilder, Observer};
 use r402::http::runtime::{SystemClock, TokioRuntime};
 use r402::ledger_sqlite::{Options, SqliteLedger};
 use r402::svm::signer::{LocalSigner, Signer as _};
+use r402::transport::{Endpoint, HttpTransport};
 
+use crate::chain::{EvmNetworkProbe, SvmNetworkProbe};
 use crate::config::{Config, Family, Ledger};
-use crate::probe::{EvmProbe, NetworkProbe, SvmProbe};
-use crate::rpc::NetworkRpc;
+use crate::ready::NetworkProbe;
+use crate::rpc::{NetworkRpc, evm_rpc_config, svm_rpc_config};
 use crate::signer::{Signer, Signers};
 
 /// Everything constructed below the HTTP layer.
@@ -46,6 +48,12 @@ pub enum WiringError {
     LedgerOpen {
         /// Open error.
         source: r402::ledger_sqlite::OpenError,
+    },
+    /// The sponsorship store could not be opened.
+    #[error("sponsorship store: {source}")]
+    SponsorOpen {
+        /// Open error.
+        source: crate::sponsor::SponsorStoreError,
     },
     /// The loaded RPC values do not match the network configuration.
     #[error("network[{index}] RPC family or count does not match configuration")]
@@ -89,7 +97,7 @@ pub enum WiringError {
         /// r402 configuration error.
         source: r402::svm::facilitator::ConfigError,
     },
-    /// A probe HTTP client could not be constructed.
+    /// A probe provider could not be constructed.
     #[error("network[{index}] {network}: probe cannot be constructed")]
     Probe {
         /// Network index.
@@ -128,15 +136,32 @@ pub fn build(
     config: &Config,
     signers: &Signers,
     rpc: Vec<NetworkRpc>,
+    transport: &Arc<dyn HttpTransport>,
     observer: Arc<dyn Observer>,
 ) -> Result<Wired, WiringError> {
     let clock = Arc::new(SystemClock);
+    let clock_trait: Arc<dyn r402::core::time::Clock> = Arc::<SystemClock>::clone(&clock);
     let runtime = r402::facilitator::Runtime {
         clock: Arc::<SystemClock>::clone(&clock),
         sleeper: Arc::new(TokioRuntime),
         spawn: Arc::new(TokioRuntime),
     };
     let (ledger, sqlite) = build_ledger(config, Arc::<SystemClock>::clone(&clock))?;
+    let sponsorship = config
+        .limits
+        .svm
+        .ata_sponsorship
+        .as_ref()
+        .map(|sponsorship| {
+            crate::sponsor::SponsorStore::open(
+                &sponsorship.path,
+                sponsorship.max_per_payer_per_day,
+                clock_trait,
+            )
+            .map(Arc::new)
+            .map_err(|source| WiringError::SponsorOpen { source })
+        })
+        .transpose()?;
     let max_in_flight = usize::try_from(config.settle.max_in_flight.get()).unwrap_or(usize::MAX);
     let mut builder =
         FacilitatorBuilder::new(runtime, Arc::clone(&ledger)).config(r402::facilitator::Config {
@@ -157,53 +182,22 @@ pub fn build(
     for (index, (network, network_rpc)) in config.network.iter().zip(rpc).enumerate() {
         let mechanism = match (&network.family, network_rpc) {
             (Family::Evm(evm), NetworkRpc::Evm { endpoints, .. }) => {
-                let built = build_evm(
-                    index,
-                    network,
-                    evm,
-                    endpoints,
-                    signers,
-                    Arc::new(TokioRuntime),
-                )?;
-                probes.push(Arc::new(
-                    EvmProbe::new(
-                        network.id.clone(),
-                        built.urls,
-                        built.chain_id,
-                        built.signer_addresses,
-                        evm.min_native_balance,
-                        network.rpc_timeout,
-                    )
-                    .map_err(|_| WiringError::Probe {
-                        index,
-                        network: network.id.to_string(),
-                    })?,
-                ));
+                let built = build_evm(index, network, evm, endpoints, transport, signers)?;
+                probes.push(Arc::new(built.probe));
                 built.mechanism
             }
-            (Family::Svm(svm), NetworkRpc::Svm { client, url, .. }) => {
+            (Family::Svm(svm), NetworkRpc::Svm { endpoints, .. }) => {
                 let built = build_svm(
                     index,
                     network,
                     svm,
-                    client,
+                    endpoints,
+                    transport,
                     signers,
                     Arc::<SystemClock>::clone(&clock),
-                    config.limits.svm.ata_sponsorship.enabled,
+                    sponsorship.clone(),
                 )?;
-                probes.push(Arc::new(
-                    SvmProbe::new(
-                        network.id.clone(),
-                        url,
-                        built.signer_addresses,
-                        u128::from(svm.min_native_balance),
-                        network.rpc_timeout,
-                    )
-                    .map_err(|_| WiringError::Probe {
-                        index,
-                        network: network.id.to_string(),
-                    })?,
-                ));
+                probes.push(Arc::new(built.probe));
                 built.mechanism
             }
             _ => return Err(WiringError::RpcShape { index }),
@@ -265,30 +259,35 @@ fn build_evm(
     index: usize,
     network: &crate::config::NetworkConfig,
     evm: &crate::config::EvmConfig,
-    endpoints: Vec<crate::rpc::EvmRpcEndpoint>,
+    endpoints: Vec<Endpoint>,
+    transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
-    sleeper: Arc<dyn r402::core::time::Sleeper>,
 ) -> Result<EvmBuild, WiringError> {
-    let mut parsed = Vec::with_capacity(endpoints.len());
-    let mut urls = Vec::with_capacity(endpoints.len());
-    for endpoint in endpoints {
-        parsed.push(endpoint.endpoint);
-        urls.push(endpoint.url);
-    }
-    let provider: Arc<dyn r402::evm::provider::Provider> = Arc::new(
+    let main = Arc::new(
         r402::evm::rpc::RpcProvider::new(
-            parsed,
-            r402::evm::rpc::RpcConfig {
-                timeout: network.rpc_timeout,
-                retries: 2,
-                backoff_initial: Duration::from_millis(100),
-                backoff_max: Duration::from_secs(1),
-                sleeper,
-                entropy: Arc::new(r402::evm::entropy::OsEntropy),
-            },
+            &network.id,
+            endpoints.clone(),
+            Arc::clone(transport),
+            evm_rpc_config(network.rpc_timeout),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
+    let mut probe_providers = Vec::with_capacity(endpoints.len());
+    for endpoint in endpoints {
+        probe_providers.push(
+            r402::evm::rpc::RpcProvider::new(
+                &network.id,
+                vec![endpoint],
+                Arc::clone(transport),
+                evm_rpc_config(network.rpc_timeout),
+            )
+            .map_err(|_| WiringError::Probe {
+                index,
+                network: network.id.to_string(),
+            })?,
+        );
+    }
+    let provider: Arc<dyn r402::evm::provider::Provider> = main;
     let mut accounts = Vec::new();
     let mut signer_addresses = Vec::new();
     for id in &network.signers {
@@ -302,7 +301,7 @@ fn build_evm(
             index,
             signer: id.clone(),
         })?;
-        signer_addresses.push(format!("{:?}", account.address()));
+        signer_addresses.push(account.address());
         accounts.push(account);
     }
     let fee_policy = r402::evm::submitter::FeePolicy {
@@ -320,11 +319,10 @@ fn build_evm(
         index,
         network: network.id.to_string(),
     })?;
-    let chain_id = submitter.chain_id();
     let mechanism = r402::evm::verify::ExactEvmFacilitator::new(
         network.id.clone(),
         r402::evm::verify::ChainConfig {
-            provider,
+            provider: Arc::clone(&provider),
             confirmations: u64::from(evm.confirmations.get()),
             legacy: evm.legacy,
             max_fee_per_gas: evm.max_fee_per_gas,
@@ -338,34 +336,42 @@ fn build_evm(
         network: network.id.to_string(),
         source,
     })?;
+    let probe = EvmNetworkProbe::new(
+        network.id.clone(),
+        probe_providers,
+        Arc::clone(&provider),
+        signer_addresses,
+        evm.min_native_balance,
+    );
     Ok(EvmBuild {
         mechanism: Arc::new(mechanism),
-        urls,
-        signer_addresses,
-        chain_id,
+        probe,
     })
 }
 
 struct EvmBuild {
     mechanism: Arc<dyn r402::core::mechanism::FacilitatorMechanism>,
-    urls: Vec<crate::secret::Secret>,
-    signer_addresses: Vec<String>,
-    chain_id: u64,
+    probe: EvmNetworkProbe,
 }
 
 struct SvmBuild {
     mechanism: Arc<dyn r402::core::mechanism::FacilitatorMechanism>,
-    signer_addresses: Vec<String>,
+    probe: SvmNetworkProbe,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "network construction needs each independent configured input"
+)]
 fn build_svm(
     index: usize,
     network: &crate::config::NetworkConfig,
     svm: &crate::config::SvmConfig,
-    client: Arc<r402::svm::rpc::RpcClient>,
+    endpoints: Vec<Endpoint>,
+    transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
     clock: Arc<dyn r402::core::time::Clock>,
-    ata_creation_sponsored: bool,
+    sponsorship: Option<Arc<crate::sponsor::SponsorStore>>,
 ) -> Result<SvmBuild, WiringError> {
     let mut signers: Vec<Arc<dyn r402::svm::signer::Signer>> = Vec::new();
     let mut signer_addresses = Vec::new();
@@ -376,15 +382,25 @@ fn build_svm(
                 signer: id.clone(),
             });
         };
-        signer_addresses.push(signer.address().to_string());
+        signer_addresses.push(*signer.address());
         signers.push(Arc::<LocalSigner>::clone(signer));
     }
+    let client = Arc::new(
+        r402::svm::rpc::RpcClient::new(
+            &network.id,
+            endpoints.clone(),
+            Arc::clone(transport),
+            svm_rpc_config(network.rpc_timeout),
+        )
+        .map_err(|_| WiringError::RpcShape { index })?,
+    );
     let submitter = Arc::new(r402::svm::rpc::RpcSubmitter::new(
         Arc::<r402::svm::rpc::RpcClient>::clone(&client),
         signers,
     ));
-    let provider: Arc<dyn r402::svm::provider::Provider> = client;
-    let mechanism = r402::svm::facilitator::ExactSvmFacilitator::new(
+    let provider: Arc<dyn r402::svm::provider::Provider> =
+        Arc::<r402::svm::rpc::RpcClient>::clone(&client);
+    let mut mechanism = r402::svm::facilitator::ExactSvmFacilitator::new(
         network.id.clone(),
         provider,
         submitter,
@@ -392,7 +408,7 @@ fn build_svm(
         r402::svm::facilitator::FacilitatorConfig {
             policy: r402::svm::verify::Policy {
                 max_compute_unit_price: svm.max_compute_unit_price,
-                ata_creation_sponsored,
+                ata_creation_sponsored: sponsorship.is_some(),
                 ..r402::svm::verify::Policy::default()
             },
             commitment: svm.commitment,
@@ -403,8 +419,35 @@ fn build_svm(
         network: network.id.to_string(),
         source,
     })?;
+    if let Some(store) = sponsorship {
+        mechanism = mechanism
+            .sponsor_budget(store)
+            .sponsor_observer(Arc::new(crate::metrics::SponsorMetrics));
+    }
+    let mut probe_clients = Vec::with_capacity(endpoints.len());
+    for endpoint in endpoints {
+        probe_clients.push(
+            r402::svm::rpc::RpcClient::new(
+                &network.id,
+                vec![endpoint],
+                Arc::clone(transport),
+                svm_rpc_config(network.rpc_timeout),
+            )
+            .map_err(|_| WiringError::Probe {
+                index,
+                network: network.id.to_string(),
+            })?,
+        );
+    }
+    let probe = SvmNetworkProbe::new(
+        network.id.clone(),
+        probe_clients,
+        Arc::clone(&client),
+        signer_addresses,
+        u128::from(svm.min_native_balance),
+    );
     Ok(SvmBuild {
         mechanism: Arc::new(mechanism),
-        signer_addresses,
+        probe,
     })
 }
