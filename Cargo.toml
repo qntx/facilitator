@@ -1,5 +1,5 @@
 [workspace]
-members  = ["crates/facilitator"]
+members  = ["crates/facilitator", "crates/facilitator-core", "crates/facilitator-worker"]
 resolver = "3"
 
 [workspace.package]
@@ -17,11 +17,12 @@ readme       = "README.md"
 [workspace.dependencies]
 # r402 is consumed as a git dependency pinned to a full commit until r402 1.0
 # ships on crates.io; the cutover PR replaces it with crates.io versions.
-r402         = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06", default-features = false }
-r402-testkit = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06", default-features = false }
+r402            = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06", default-features = false }
+r402-testkit    = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06", default-features = false }
+r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06" }
 
 tokio                       = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
-axum                        = { version = "0.8.9", features = ["http1", "tokio"] }
+axum                        = { version = "0.8.9", default-features = false }
 tower                       = { version = "0.5.3", features = ["util"] }
 tower-http                  = { version = "0.6.11", features = ["cors", "limit", "trace"] }
 serde                       = { version = "1.0.230", features = ["derive", "std"] }
@@ -43,6 +44,10 @@ reqwest                     = { version = "0.13.5", default-features = false, fe
 thiserror                   = { version = "2.0.21", default-features = false, features = ["std"] }
 rusqlite                    = { version = "0.43.0", default-features = false, features = ["bundled"] }
 solana-address              = { version = "2.9.1", default-features = false, features = ["copy", "decode", "curve25519", "sha2", "std"] }
+futures-util                = { version = "0.3.34", default-features = false, features = ["std"] }
+getrandom                   = { version = "=0.4.3", default-features = false, features = ["std"] }
+getrandom02                 = { package = "getrandom", version = "0.2.17", default-features = false }
+getrandom03                 = { package = "getrandom", version = "0.3.4", default-features = false }
 
 # dev-only
 tempfile         = { version = "3.27.0" }

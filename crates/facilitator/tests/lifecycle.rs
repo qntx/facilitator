@@ -19,11 +19,12 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
-    use facilitator::http::{HttpSettings, ReadyHandle, router as product_router};
+    use facilitator::http::{ReadyHandle, router as product_router};
     use facilitator::lifecycle::{Exit, ServePlan, Signal};
-    use facilitator::metrics::MetricsObserver;
-    use facilitator::ready::Check;
-    use facilitator::ready::{NetworkSnapshot, Snapshot};
+    use facilitator_core::http::HttpSettings;
+    use facilitator_core::metrics::MetricsObserver;
+    use facilitator_core::ready::Check;
+    use facilitator_core::ready::{NetworkSnapshot, Snapshot};
     use r402::core::ledger::MemoryLedger;
     use r402::core::network::NetworkPattern;
     use r402::core::time::{Clock, UnixTime};

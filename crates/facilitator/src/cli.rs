@@ -4,11 +4,12 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use facilitator_core::config::{Config, Mode};
+use facilitator_core::rpc::{self, NetworkRpc, RpcLoadError};
+use facilitator_core::signer::{self, SignerError, Signers};
 
-use crate::config::{self, Mode};
-use crate::rpc::{self, RpcLoadError};
+use crate::config;
 use crate::secret::SystemEnv;
-use crate::signer::{self, SignerError};
 
 /// The facilitator command-line interface.
 #[derive(Clone, Debug, Parser)]
@@ -47,7 +48,7 @@ pub enum Command {
 pub enum CliError {
     /// Configuration loading or validation failed.
     #[error("{0}")]
-    Config(#[from] config::ConfigError),
+    Config(#[from] facilitator_core::config::ConfigError),
     /// Signer loading failed.
     #[error("{0}")]
     Signer(#[from] SignerError),
@@ -62,7 +63,7 @@ pub enum CliError {
     Wiring(#[from] crate::wiring::WiringError),
     /// A fatal startup probe failed.
     #[error("startup probe failed: {0}")]
-    Startup(#[from] crate::ready::StartupError),
+    Startup(#[from] facilitator_core::ready::StartupError),
     /// Metrics installation failed.
     #[error("metrics failed: {0}")]
     Metrics(#[from] crate::metrics::MetricsError),
@@ -101,11 +102,12 @@ pub async fn run(cli: Cli) -> Result<crate::lifecycle::Exit, CliError> {
 fn load_all(
     path: &std::path::Path,
     mode: Mode,
-) -> Result<(config::Config, signer::Signers, Vec<rpc::NetworkRpc>), CliError> {
+) -> Result<(Config, Signers, Vec<NetworkRpc>), CliError> {
     let env = SystemEnv;
     let config = config::load(path, &env, mode)?;
-    let signers = signer::load(&config, &env)?;
-    let rpc = rpc::load(&config, &env)?;
+    let store = crate::secret::HostSecrets(&env);
+    let signers = signer::load(&config, &store)?;
+    let rpc = rpc::load(&config, &store)?;
     Ok((config, signers, rpc))
 }
 
@@ -149,9 +151,13 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
             &signers,
             endpoints,
             &transport,
-            std::sync::Arc::new(crate::metrics::MetricsObserver),
+            std::sync::Arc::new(facilitator_core::metrics::MetricsObserver),
         )?;
-        let readiness = crate::ready::Readiness::new(wired.ledger, wired.probes);
+        let readiness = facilitator_core::ready::Readiness::new(
+            wired.ledger,
+            wired.probes,
+            std::process::id().to_string(),
+        );
         let snapshot = readiness.snapshot().await;
         output.push(format!(
             "ledger probe: {}\n",
@@ -163,7 +169,7 @@ async fn check(path: &std::path::Path, probe: bool) -> Result<(), CliError> {
             if network
                 .endpoints
                 .iter()
-                .any(|endpoint| !matches!(endpoint, crate::ready::Check::Ok))
+                .any(|endpoint| !matches!(endpoint, facilitator_core::ready::Check::Ok))
             {
                 failed = true;
             }
@@ -231,14 +237,15 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
         &signers,
         endpoints,
         &transport,
-        std::sync::Arc::new(crate::metrics::MetricsObserver),
+        std::sync::Arc::new(facilitator_core::metrics::MetricsObserver),
     )?;
-    let readiness = std::sync::Arc::new(crate::ready::Readiness::new(
+    let readiness = std::sync::Arc::new(facilitator_core::ready::Readiness::new(
         std::sync::Arc::clone(&wired.ledger),
         wired.probes.clone(),
+        std::process::id().to_string(),
     ));
     let first = readiness.snapshot().await;
-    crate::ready::startup_check(&first)?;
+    facilitator_core::ready::startup_check(&first)?;
     let api_listener = tokio::net::TcpListener::bind(config.server.listen)
         .await
         .map_err(|source| CliError::Bind {
@@ -251,11 +258,14 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
             address: config.server.metrics_listen,
             source,
         })?;
-    let (receiver, refresher) =
-        std::sync::Arc::clone(&readiness).start(wired.facilitator.clone(), first);
+    let (receiver, refresher) = crate::ready::start(
+        std::sync::Arc::clone(&readiness),
+        wired.facilitator.clone(),
+        first,
+    );
     let draining = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ready = crate::http::ReadyHandle::new(receiver, draining);
-    let settings = crate::http::HttpSettings::from(&config);
+    let settings = facilitator_core::http::HttpSettings::from(&config);
     if settings.anonymous {
         tracing::warn!("anonymous access enabled; bearer authentication is not required");
     }

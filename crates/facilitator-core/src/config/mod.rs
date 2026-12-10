@@ -650,18 +650,6 @@ pub enum ConfigError {
     },
 }
 
-/// Loads and validates configuration from `path`.
-///
-/// # Errors
-/// Returns [`ConfigError`] for I/O, TOML, literal-secret or validation failures.
-pub fn load(path: &Path, env: &dyn Env, mode: Mode) -> Result<Config, ConfigError> {
-    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    load_str(&text, path, env, mode)
-}
-
 /// Loads and validates configuration from a string, using `path` for diagnostics and base paths.
 ///
 /// # Errors

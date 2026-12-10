@@ -4,9 +4,9 @@
 mod tests {
     use std::collections::HashMap;
 
-    use facilitator::config::literal::LiteralSecretKind;
-    use facilitator::config::{ConfigError, Mode, load_str};
-    use facilitator::secret::Env;
+    use facilitator_core::config::literal::LiteralSecretKind;
+    use facilitator_core::config::{ConfigError, Mode, load_str};
+    use facilitator_core::secret::Env;
 
     struct FakeEnv(HashMap<String, String>);
 

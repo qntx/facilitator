@@ -73,6 +73,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stored_schema_and_charge_rows_match_pre_split_literals() {
+        let (_dir, path, clock, network, payer) = fixture(30, 86_400);
+        let store = open(&path, 30, clock);
+        assert!(store.charge(&network, &payer, 2).await.unwrap());
+        drop(store);
+        let connection = rusqlite::Connection::open(&path).unwrap();
+
+        let mut statement = connection
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master")
+            .unwrap();
+        let master = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            master,
+            vec![
+                (
+                    "table".to_owned(),
+                    "meta".to_owned(),
+                    "meta".to_owned(),
+                    Some(
+                        "CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
+                            .to_owned(),
+                    ),
+                ),
+                (
+                    "index".to_owned(),
+                    "sqlite_autoindex_meta_1".to_owned(),
+                    "meta".to_owned(),
+                    None,
+                ),
+                (
+                    "table".to_owned(),
+                    "charges".to_owned(),
+                    "charges".to_owned(),
+                    Some(
+                        "CREATE TABLE charges(day INTEGER NOT NULL, network TEXT NOT NULL, payer BLOB NOT NULL, accounts INTEGER NOT NULL, PRIMARY KEY (day, network, payer)) WITHOUT ROWID"
+                            .to_owned(),
+                    ),
+                ),
+            ]
+        );
+
+        let mut statement = connection
+            .prepare("SELECT key, value, typeof(value) FROM meta")
+            .unwrap();
+        let meta = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            meta,
+            vec![("schema_version".to_owned(), 1, "integer".to_owned(),)]
+        );
+
+        let mut statement = connection
+            .prepare("SELECT day, network, hex(payer), typeof(payer), accounts, typeof(accounts) FROM charges")
+            .unwrap();
+        let charges = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            charges,
+            vec![(
+                1,
+                "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp".to_owned(),
+                "0000000000000000000000000000000000000000000000000000000000000000".to_owned(),
+                "blob".to_owned(),
+                2,
+                "integer".to_owned(),
+            )]
+        );
+    }
+
+    #[tokio::test]
     async fn day_boundary_prunes_and_reopens_persist_counts() {
         let (_dir, path, clock, network, payer) = fixture(3, 86_399);
         {

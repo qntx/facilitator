@@ -19,10 +19,11 @@ mod tests {
     use axum::body::Body;
     use axum::extract::connect_info::ConnectInfo;
     use axum::http::{Request, StatusCode, header};
-    use facilitator::http::{HttpKey, HttpSettings, ReadyHandle, router as product_router};
-    use facilitator::metrics::MetricsObserver;
-    use facilitator::ready::Check;
-    use facilitator::ready::{NetworkSnapshot, Snapshot};
+    use facilitator::http::{ReadyHandle, router as product_router};
+    use facilitator_core::http::{HttpKey, HttpSettings};
+    use facilitator_core::metrics::MetricsObserver;
+    use facilitator_core::ready::Check;
+    use facilitator_core::ready::{NetworkSnapshot, Snapshot};
     use r402::core::ledger::MemoryLedger;
     use r402::core::network::NetworkPattern;
     use r402::core::time::{Clock, UnixTime};
@@ -160,7 +161,7 @@ mod tests {
         static HANDLE: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
         HANDLE
             .get_or_init(|| {
-                facilitator::metrics::describe();
+                facilitator_core::metrics::describe();
                 facilitator::metrics::install().unwrap()
             })
             .clone()

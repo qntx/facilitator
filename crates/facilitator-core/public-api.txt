@@ -1,0 +1,144 @@
+module chain — Network probes implemented over r402's chain providers.
+struct chain::EvmNetworkProbe — EVM chain identity and signer-balance probe.
+method chain::EvmNetworkProbe::new — Creates one EVM network probe from already constructed providers.
+struct chain::SvmNetworkProbe — Solana genesis-hash and signer-balance probe.
+method chain::SvmNetworkProbe::new — Creates one Solana network probe from already constructed clients.
+module config — Typed configuration document, literal-secret scan and cross-field validation.
+struct config::AtaSponsorship — Associated-token-account sponsorship policy.
+struct config::Auth — Authentication settings.
+struct config::AuthKey — One bearer credential digest and its scope.
+struct config::Config — The full configuration document.
+enum config::ConfigError — Why configuration loading or validation failed.
+struct config::Cors — CORS settings.
+struct config::EvmConfig — EVM network configuration.
+enum config::Family — Family-specific network configuration.
+struct config::KeyId — A validated authentication key identifier.
+method config::KeyId::as_str — The identifier text.
+enum config::Ledger — Settlement ledger configuration, internally tagged by `backend`.
+struct config::Limits — Rate-limit settings.
+struct config::Mode — Execution mode inputs to validation.
+struct config::NetworkConfig — One configured network.
+enum config::RpcSource — One RPC endpoint secret source, externally tagged so exactly one key is present.
+struct config::Server — HTTP server settings.
+struct config::Settle — Settlement engine settings.
+struct config::SvmConfig — Solana network configuration.
+struct config::SvmLimits — Solana-specific limits.
+module config::duration — The one-term duration grammar used by the configuration file.
+enum config::duration::DurationError — Why a duration string is invalid.
+function config::duration::deserialize — Serde deserializer for the duration grammar.
+function config::duration::parse — Parses `<u64><unit>` where unit is `ms`, `s`, `m` or `h`.
+module config::literal — Literal-secret scan of the raw TOML document.
+struct config::literal::LiteralSecret — A literal secret found at a dotted TOML path.
+enum config::literal::LiteralSecretKind — The kind of literal secret found.
+function config::literal::scan — Scans a raw TOML value before typed deserialization.
+function config::load_str — Loads and validates configuration from a string, using `path` for diagnostics and base paths.
+module config::validate — Cross-field configuration rules.
+function config::validate::validate — Validates every cross-field rule of the configuration schema.
+module http — Product HTTP routing, authentication, limits, CORS and request telemetry.
+struct http::ClientAddr — The client address product middleware limits by; each edition inserts it as a request extension.
+trait http::ClientLimiter — Client-prefix limiting (async so an edition may consult a remote limiter).
+trait method http::ClientLimiter::check — Checks one client prefix.
+struct http::HttpKey — Authentication and rate-limit settings of one key.
+struct http::HttpSettings — Product HTTP settings independent of configuration loading.
+trait http::KeyLimiter — Per-key limiting, called from r402's synchronous authorisation hook after the scope check.
+trait method http::KeyLimiter::check — Checks one configured key; `key` indexes `HttpSettings::keys`.
+struct http::Product — The runtime-independent product HTTP contract below the x402 engine.
+method http::Product::authorize — r402's authorisation hook: key scope, then the key limiter.
+method http::Product::new — Creates the product HTTP contract over injected limiters.
+method http::Product::router — Wraps the x402 router and adds product routes, the fallback and CORS.
+trait http::ReadySource — The `/readyz` answer supplied by the edition.
+trait method http::ReadySource::readiness — Computes the current readiness status and response body.
+struct http::Throttle — Why a limiter refused a request, with the wait when known.
+function http::client_prefix — Computes the bounded client prefix from forwarding headers and the peer address.
+module metrics — Prometheus metrics, closed label mappings and operation observers.
+constant metrics::ATA_SPONSORSHIPS_TOTAL — Sponsored associated-token-account creation decisions.
+constant metrics::FAULTS_TOTAL — Facilitator operation faults.
+constant metrics::IN_FLIGHT — Engine operations currently running.
+constant metrics::LEDGER_ERRORS_TOTAL — Ledger probe, sweep and statistics errors.
+constant metrics::LEDGER_OLDEST_PENDING_SECONDS — Age of the oldest pending ledger record.
+constant metrics::LEDGER_RECORDS — Live ledger records by state.
+enum metrics::LedgerErrorSource — A ledger error source label.
+method metrics::LedgerErrorSource::as_str — The closed label value.
+struct metrics::MetricsObserver — The engine observer that records operation metrics and logs.
+constant metrics::OPERATION_DURATION_SECONDS — Facilitator operation duration.
+constant metrics::PROBE_FAILURES_TOTAL — Chain probe failures.
+enum metrics::ProbeKind — A probe label.
+method metrics::ProbeKind::as_str — The closed label value.
+constant metrics::READY — Readiness by component.
+constant metrics::REFUSALS_TOTAL — Requests refused by product middleware and authorisation.
+constant metrics::REQUESTS_TOTAL — Facilitator operations finished by the engine.
+enum metrics::RefusalReason — A product refusal reason.
+method metrics::RefusalReason::as_str — The closed label value.
+constant metrics::SIGNER_NATIVE_BALANCE — Native balance of a facilitator signer.
+struct metrics::SponsorMetrics — The sponsorship observer that records decision metrics.
+function metrics::describe — Describes every product metric series.
+function metrics::fault_kind_label — Maps a fault kind to its closed label.
+function metrics::operation_label — Maps an operation to its closed label.
+function metrics::outcome_label — Maps an outcome to its closed label.
+function metrics::record_ledger_error — Records a ledger error.
+function metrics::record_probe_failure — Records a probe failure.
+function metrics::record_refusal — Records one product refusal.
+function metrics::set_in_flight — Sets the in-flight gauge of one operation.
+function metrics::set_ledger_stats — Publishes one ledger statistics sample.
+function metrics::set_ready — Sets one component readiness gauge.
+function metrics::set_signer_balance — Sets one signer native-balance gauge.
+module ready — Readiness snapshots, ledger sentinel probes and refresh tasks.
+enum ready::Check — One chain probe answer.
+method ready::Check::as_str — Stable lowercase text used by the command-line probe report.
+trait ready::NetworkProbe — A probe of one configured network.
+trait method ready::NetworkProbe::network — The configured network.
+trait method ready::NetworkProbe::probe — Runs the chain and signer probes; individual methods are already bounded.
+struct ready::NetworkSnapshot — Readiness of one configured network.
+struct ready::NetworkStatus — Probe result for one network.
+method ready::NetworkStatus::chain — The network-level chain verdict: any mismatch wins, then one proven
+struct ready::Readiness — Computes readiness from the ledger and network probes.
+method ready::Readiness::new — Creates a readiness computer.
+method ready::Readiness::snapshot — Runs the ledger probe, statistics sample and every network probe concurrently.
+enum ready::ReadyStatus — HTTP-style readiness answer.
+method ready::ReadyStatus::code — Numeric HTTP status code.
+struct ready::SignerStatus — One signer balance probe answer.
+struct ready::Snapshot — One readiness snapshot.
+enum ready::StartupError — Why startup cannot continue.
+function ready::startup_check — Applies the fatal startup rules to one snapshot.
+function ready::status — Computes the readiness status and JSON body without performing I/O.
+module rpc — Loading and validating RPC endpoint secrets.
+enum rpc::NetworkRpc — Parsed endpoints of one network.
+method rpc::NetworkRpc::endpoint_count — Number of configured endpoints represented by this value.
+method rpc::NetworkRpc::network — The network identifier.
+enum rpc::RpcLoadError — Why RPC endpoint loading failed.
+function rpc::load — Loads every RPC endpoint secret and parses it as a redacted transport endpoint.
+module secret — Secret values and the file or environment sources that provide them.
+trait secret::Env — Access to environment variables, injected for tests.
+trait method secret::Env::var — Reads one environment variable, or `None` when unset or not Unicode.
+struct secret::Secret — A secret string whose memory is zeroized on drop.
+method secret::Secret::as_str — The secret value for immediate parsing or use.
+method secret::Secret::from_untrimmed — Creates a secret from an untrimmed buffer, trimming trailing CR/LF while
+enum secret::SecretError — Why a secret could not be loaded.
+enum secret::SecretSource — A source of one secret value.
+trait secret::SecretStore — Resolves configured secret sources. Each edition provides one.
+trait method secret::SecretStore::load — Loads the secret named by `source`.
+function secret::load_env — Loads one secret from an environment variable.
+module signer — Loading and parsing signer keys once per configured signer id.
+struct signer::EvmSigner — A loaded EVM signer secret and its derived public address.
+enum signer::Family — A chain family supported by the facilitator.
+enum signer::Signer — One loaded signer.
+method signer::Signer::address — The public signer address. This never includes key material.
+method signer::Signer::family — The family this signer belongs to.
+enum signer::SignerError — Why signer loading failed.
+struct signer::Signers — Loaded signers keyed by signer id.
+method signer::Signers::get — Returns one loaded signer.
+method signer::Signers::is_empty — Whether no signers are loaded.
+method signer::Signers::iter — Iterates over signer ids and signers in sorted order.
+method signer::Signers::len — Number of loaded signers.
+function signer::load — Loads every configured signer once and logs its public address.
+module sponsor — Durable per-payer ATA sponsorship budget logic over a synchronous SQL seam.
+constant sponsor::MAX_PAYERS_PER_DAY — Maximum payer-window rows accepted in one UTC day.
+struct sponsor::SponsorLimits — Sponsorship budget limits applied by `charge`.
+enum sponsor::SponsorStoreError — Why the sponsorship store could not be opened.
+function sponsor::charge — Charges one payer for `accounts` sponsored creations when within budget.
+function sponsor::initialise — Creates or strictly checks the sponsorship schema.
+module wiring — Mechanism, engine and probe construction over injected services.
+struct wiring::Services — Runtime, storage, transport and observation services injected by an edition.
+struct wiring::Wired — Everything constructed below the HTTP layer.
+enum wiring::WiringError — Why wiring failed. Variants name networks and indexes, never URLs or keys.
+function wiring::build — Builds the mechanisms, engine and probes without performing network I/O.

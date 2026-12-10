@@ -6,7 +6,7 @@ use std::time::Duration;
 use r402::core::network::Network;
 
 use crate::config::Config;
-use crate::secret::{Env, SecretError};
+use crate::secret::{SecretError, SecretStore};
 
 pub(crate) const EVM_RPC_RETRIES: usize = 2;
 pub(crate) const EVM_BACKOFF_INITIAL: Duration = Duration::from_millis(100);
@@ -15,24 +15,30 @@ pub(crate) const SVM_RPC_READ_RETRIES: u8 = 2;
 pub(crate) const RPC_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub(crate) const SVM_READ_BACKOFF_BASE_MAX: Duration = Duration::from_millis(249);
 
-pub(crate) fn evm_rpc_config(timeout: Duration) -> r402::evm::rpc::RpcConfig {
+pub(crate) fn evm_rpc_config(
+    timeout: Duration,
+    sleeper: Arc<dyn r402::core::time::Sleeper>,
+) -> r402::evm::rpc::RpcConfig {
     r402::evm::rpc::RpcConfig {
         timeout,
         retries: EVM_RPC_RETRIES,
         backoff_initial: EVM_BACKOFF_INITIAL,
         backoff_max: EVM_BACKOFF_MAX,
         max_response_bytes: RPC_MAX_RESPONSE_BYTES,
-        sleeper: Arc::new(r402::http::runtime::TokioRuntime),
+        sleeper,
         entropy: Arc::new(r402::evm::entropy::OsEntropy),
     }
 }
 
-pub(crate) fn svm_rpc_config(timeout: Duration) -> r402::svm::rpc::RpcConfig {
+pub(crate) fn svm_rpc_config(
+    timeout: Duration,
+    sleeper: Arc<dyn r402::core::time::Sleeper>,
+) -> r402::svm::rpc::RpcConfig {
     r402::svm::rpc::RpcConfig {
         timeout,
         read_retries: SVM_RPC_READ_RETRIES,
         max_response_bytes: RPC_MAX_RESPONSE_BYTES,
-        sleeper: Arc::new(r402::http::runtime::TokioRuntime),
+        sleeper,
     }
 }
 
@@ -128,7 +134,7 @@ const fn invalid_endpoint(network_index: usize, rpc_index: usize) -> RpcLoadErro
 ///
 /// # Errors
 /// Returns [`RpcLoadError`] without echoing endpoint contents.
-pub fn load(config: &Config, env: &dyn Env) -> Result<Vec<NetworkRpc>, RpcLoadError> {
+pub fn load(config: &Config, store: &dyn SecretStore) -> Result<Vec<NetworkRpc>, RpcLoadError> {
     let mut networks = Vec::new();
     for (network_index, network) in config.network.iter().enumerate() {
         let mut evm_endpoints = Vec::new();
@@ -142,8 +148,8 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Vec<NetworkRpc>, RpcLoadEr
                     crate::secret::SecretSource::File { path: path.clone() }
                 }
             };
-            let secret = secret_source
-                .load(env)
+            let secret = store
+                .load(&secret_source)
                 .map_err(|error| RpcLoadError::Secret {
                     network_index,
                     rpc_index,

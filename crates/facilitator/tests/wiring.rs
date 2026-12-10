@@ -6,10 +6,11 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use facilitator::config::{Mode, load_str};
-    use facilitator::metrics::MetricsObserver;
-    use facilitator::secret::Env;
-    use facilitator::{rpc, signer, wiring};
+    use facilitator::wiring;
+    use facilitator_core::config::{Mode, load_str};
+    use facilitator_core::metrics::MetricsObserver;
+    use facilitator_core::secret::Env;
+    use facilitator_core::{rpc, signer};
     use solana_keypair::Keypair;
 
     struct FakeEnv(HashMap<String, String>);
@@ -86,7 +87,7 @@ min_native_balance = 100000000
         Arc::new(r402::transport::ReqwestTransport::new().unwrap())
     }
 
-    fn fixture() -> (facilitator::config::Config, FakeEnv) {
+    fn fixture() -> (facilitator_core::config::Config, FakeEnv) {
         let svm = bs58::encode(Keypair::new_from_array([7u8; 32]).to_bytes()).into_string();
         let env = FakeEnv(HashMap::from([
             ("EVM_KEY".to_owned(), format!("{:064x}", 1)),
@@ -113,8 +114,9 @@ min_native_balance = 100000000
     #[test]
     fn builds_memory_ledger_and_both_mechanisms_without_network_io() {
         let (config, env) = fixture();
-        let signers = signer::load(&config, &env).unwrap();
-        let rpc = rpc::load(&config, &env).unwrap();
+        let store = facilitator::secret::HostSecrets(&env);
+        let signers = signer::load(&config, &store).unwrap();
+        let rpc = rpc::load(&config, &store).unwrap();
         let wired = wiring::build(
             &config,
             &signers,
@@ -183,8 +185,9 @@ min_native_balance = 100000000
             Mode { dev: true },
         )
         .unwrap();
-        let signers = signer::load(&config, &env).unwrap();
-        let rpc = rpc::load(&config, &env).unwrap();
+        let store = facilitator::secret::HostSecrets(&env);
+        let signers = signer::load(&config, &store).unwrap();
+        let rpc = rpc::load(&config, &store).unwrap();
         let wired = wiring::build(
             &config,
             &signers,
@@ -199,7 +202,8 @@ min_native_balance = 100000000
     #[test]
     fn wiring_errors_and_debug_output_redact_urls_and_keys() {
         let (config, env) = fixture();
-        let signers = signer::load(&config, &env).unwrap();
+        let store = facilitator::secret::HostSecrets(&env);
+        let signers = signer::load(&config, &store).unwrap();
         let error = wiring::build(
             &config,
             &signers,

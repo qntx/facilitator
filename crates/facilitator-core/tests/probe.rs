@@ -11,8 +11,8 @@ mod tests {
 
     use axum::extract::Json;
     use axum::response::Json as ResponseJson;
-    use facilitator::chain::{EvmNetworkProbe, SvmNetworkProbe};
-    use facilitator::ready::{Check, NetworkProbe};
+    use facilitator_core::chain::{EvmNetworkProbe, SvmNetworkProbe};
+    use facilitator_core::ready::{Check, NetworkProbe};
     use r402::evm::provider::Provider as EvmProvider;
     use r402::evm::rpc::{RpcConfig as EvmRpcConfig, RpcProvider};
     use r402::http::runtime::TokioRuntime;

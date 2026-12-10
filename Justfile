@@ -26,6 +26,11 @@ lint:
 test:
     cargo test --workspace --all-features
 
+# Build and lint the wasm-compatible crates
+wasm:
+    cargo build --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker
+    cargo clippy --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker -- -D warnings
+
 # Check every crate with each feature in isolation
 features:
     cargo hack check --each-feature --no-dev-deps --workspace
@@ -37,6 +42,7 @@ doc:
 # Run cargo-deny license, ban and advisory checks
 deny:
     cargo deny check
+    cargo deny --target wasm32-unknown-unknown check
 
 # Count panicking constructs, unsafe code and async-trait usage
 census:
@@ -59,4 +65,4 @@ api-check:
     python3 tools/public-api.py --check
 
 # Run the full local gate in CI order
-ci: fmt-check taplo lint test features doc deny census readme api-check
+ci: fmt-check taplo lint wasm test features doc deny census readme api-check

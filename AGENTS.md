@@ -8,6 +8,13 @@
 - Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
 - Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
 
+## Crate layout
+
+The workspace is three crates: `facilitator-core` owns runtime-independent product
+logic and must build for wasm32; `facilitator` owns the native CLI, host secrets,
+SQLite drivers, transport, listeners, Prometheus and lifecycle; `facilitator-worker`
+is the reserved wasm32 Cloudflare Workers edition crate.
+
 ## Local gate
 
 Run the full gate before pushing:
@@ -16,8 +23,8 @@ Run the full gate before pushing:
 just ci
 ```
 
-It runs, in CI order: `fmt-check`, `taplo`, `lint`, `test`, `features`,
-`doc`, `deny`, `census`, `readme`, `api-check`. The pinned nightly in
+It runs, in CI order: `fmt-check`, `taplo`, `lint`, `wasm`, `test`,
+`features`, `doc`, `deny`, `census`, `readme`, `api-check`. The pinned nightly in
 `.github/nightly-toolchain` is bumped by a maintainer pull request that
 also fixes any new lints.
 
@@ -95,7 +102,8 @@ also fixes any new lints.
 - The engine's `verify_timeout` is set from `settle.timeout` (one verify
   must fit inside the settle budget); it is not a configuration field.
 - ATA sponsorship state lives in the product's own SQLite file configured by
-  `limits.svm.ata_sponsorship.path`, never in r402's ledger file.
+  `limits.svm.ata_sponsorship.path`, never in r402's ledger file. SQL runs
+  through `r402_ledger_sql::Connection`.
 - Per-key network scopes and rate limits run in r402's authorisation hook;
   product middleware performs only path gating, client-prefix limits and
   bearer authentication.

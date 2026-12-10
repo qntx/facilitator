@@ -7,10 +7,10 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use facilitator::config::{Config, Mode, load_str};
-    use facilitator::rpc;
-    use facilitator::secret::{Env, SecretError, SecretSource};
-    use facilitator::signer::{self, Family, SignerError};
+    use facilitator_core::config::{Config, Mode, load_str};
+    use facilitator_core::rpc;
+    use facilitator_core::secret::{Env, SecretError, SecretSource, SecretStore};
+    use facilitator_core::signer::{self, Family, SignerError};
     use solana_keypair::Keypair;
     use tempfile::TempDir;
 
@@ -56,49 +56,56 @@ mod tests {
         let file = temp.path().join("secret");
         write_file(&file, "file-value\r\n", 0o600);
         assert_eq!(
-            source_file(file.clone()).load(&env).unwrap().as_str(),
+            facilitator::secret::HostSecrets(&env)
+                .load(&source_file(file.clone()))
+                .unwrap()
+                .as_str(),
             "file-value"
         );
         assert_eq!(
-            SecretSource::Env {
-                var: "SECRET_VALUE".to_owned()
-            }
-            .load(&env)
-            .unwrap()
-            .as_str(),
+            facilitator::secret::HostSecrets(&env)
+                .load(&SecretSource::Env {
+                    var: "SECRET_VALUE".to_owned()
+                })
+                .unwrap()
+                .as_str(),
             "value"
         );
 
         assert!(matches!(
-            source_file(temp.path().join("missing"))
-                .load(&env)
+            facilitator::secret::HostSecrets(&env)
+                .load(&source_file(temp.path().join("missing")))
                 .unwrap_err(),
             SecretError::FileMissing { .. }
         ));
         assert!(matches!(
-            source_file(temp.path().to_path_buf())
-                .load(&env)
+            facilitator::secret::HostSecrets(&env)
+                .load(&source_file(temp.path().to_path_buf()))
                 .unwrap_err(),
             SecretError::FileNotRegular { .. }
         ));
         for mode in [0o640, 0o604] {
             write_file(&file, "file-value", mode);
             assert!(matches!(
-                source_file(file.clone()).load(&env).unwrap_err(),
+                facilitator::secret::HostSecrets(&env)
+                    .load(&source_file(file.clone()))
+                    .unwrap_err(),
                 SecretError::FilePermissions { .. }
             ));
         }
         write_file(&file, "file-value", 0o000);
         assert!(matches!(
-            source_file(file.clone()).load(&env).unwrap_err(),
+            facilitator::secret::HostSecrets(&env)
+                .load(&source_file(file.clone()))
+                .unwrap_err(),
             SecretError::FileUnreadable { .. }
         ));
         write_file(&file, "file-value", 0o640);
         let systemd_env =
             FakeEnv::new().with("CREDENTIALS_DIRECTORY", temp.path().to_str().unwrap());
         assert_eq!(
-            source_file(file.clone())
-                .load(&systemd_env)
+            facilitator::secret::HostSecrets(&systemd_env)
+                .load(&source_file(file.clone()))
                 .unwrap()
                 .as_str(),
             "file-value"
@@ -106,26 +113,29 @@ mod tests {
         for mode in [0o644, 0o660] {
             write_file(&file, "file-value", mode);
             assert!(matches!(
-                source_file(file.clone()).load(&systemd_env).unwrap_err(),
+                facilitator::secret::HostSecrets(&systemd_env)
+                    .load(&source_file(file.clone()))
+                    .unwrap_err(),
                 SecretError::FilePermissions { .. }
             ));
         }
         write_file(&file, "file-value", 0o600);
 
         assert!(matches!(
-            SecretSource::Env {
-                var: "MISSING".to_owned()
-            }
-            .load(&env)
-            .unwrap_err(),
+            facilitator::secret::HostSecrets(&env)
+                .load(&SecretSource::Env {
+                    var: "MISSING".to_owned()
+                })
+                .unwrap_err(),
             SecretError::EnvMissing { .. }
         ));
+        let empty_env = FakeEnv::new().with("EMPTY", "\n");
         assert!(matches!(
-            SecretSource::Env {
-                var: "EMPTY".to_owned()
-            }
-            .load(&FakeEnv::new().with("EMPTY", "\n"))
-            .unwrap_err(),
+            facilitator::secret::HostSecrets(&empty_env)
+                .load(&SecretSource::Env {
+                    var: "EMPTY".to_owned()
+                })
+                .unwrap_err(),
             SecretError::EnvEmpty { .. }
         ));
     }
@@ -229,7 +239,8 @@ min_native_balance = 100000000
     #[test]
     fn signer_parse_accepts_evm_hex_and_svm_base58() {
         let (_temp, config) = fixture(&svm_base58());
-        let signers = signer::load(&config, &FakeEnv::new()).unwrap();
+        let signers =
+            signer::load(&config, &facilitator::secret::HostSecrets(&FakeEnv::new())).unwrap();
         assert_eq!(signers.len(), 2);
         assert_eq!(signers.get("evm-hot").unwrap().family(), Family::Evm);
         assert_eq!(signers.get("svm-hot").unwrap().family(), Family::Svm);
@@ -240,14 +251,16 @@ min_native_balance = 100000000
     #[test]
     fn signer_parse_accepts_svm_solana_keygen_json() {
         let (_temp, config) = fixture(&svm_json());
-        let signers = signer::load(&config, &FakeEnv::new()).unwrap();
+        let signers =
+            signer::load(&config, &facilitator::secret::HostSecrets(&FakeEnv::new())).unwrap();
         assert!(signers.get("svm-hot").is_some());
     }
 
     #[test]
     fn signer_parse_refuses_bad_keys_for_each_family() {
         let (_temp, config) = fixture("not-a-keypair");
-        let error = signer::load(&config, &FakeEnv::new()).unwrap_err();
+        let error =
+            signer::load(&config, &facilitator::secret::HostSecrets(&FakeEnv::new())).unwrap_err();
         assert!(matches!(
             error,
             SignerError::Parse {
@@ -258,7 +271,11 @@ min_native_balance = 100000000
 
         let (temp, evm_config) = fixture(&svm_base58());
         write_file(&temp.path().join("keys/evm.key"), "not-a-key", 0o600);
-        let evm_error = signer::load(&evm_config, &FakeEnv::new()).unwrap_err();
+        let evm_error = signer::load(
+            &evm_config,
+            &facilitator::secret::HostSecrets(&FakeEnv::new()),
+        )
+        .unwrap_err();
         assert!(matches!(
             evm_error,
             SignerError::Parse {
@@ -278,13 +295,13 @@ min_native_balance = 100000000
         let env = FakeEnv::new()
             .with("EVM_RPC", evm_rpc)
             .with("SVM_RPC", svm_rpc);
-        let signers = signer::load(&config, &env).unwrap();
-        let endpoints = rpc::load(&config, &env).unwrap();
-        let secret = SecretSource::Env {
-            var: "EVM_RPC".to_owned(),
-        }
-        .load(&env)
-        .unwrap();
+        let signers = signer::load(&config, &facilitator::secret::HostSecrets(&env)).unwrap();
+        let endpoints = rpc::load(&config, &facilitator::secret::HostSecrets(&env)).unwrap();
+        let secret = facilitator::secret::HostSecrets(&env)
+            .load(&SecretSource::Env {
+                var: "EVM_RPC".to_owned(),
+            })
+            .unwrap();
 
         let signer_error = SignerError::Parse {
             id: "evm-hot".to_owned(),
@@ -297,17 +314,17 @@ min_native_balance = 100000000
         let secret_error = SecretError::EnvMissing {
             var: "EVM_RPC".to_owned(),
         };
-        let config_error = facilitator::config::ConfigError::EnvOverlay {
+        let config_error = facilitator_core::config::ConfigError::EnvOverlay {
             variable: "FACILITATOR_LISTEN",
         };
         let cli_error =
-            facilitator::cli::CliError::Config(facilitator::config::ConfigError::EnvOverlay {
+            facilitator::cli::CliError::Config(facilitator_core::config::ConfigError::EnvOverlay {
                 variable: "FACILITATOR_LISTEN",
             });
-        let duration_error = facilitator::config::duration::parse("0s").unwrap_err();
-        let literal_error = facilitator::config::literal::LiteralSecret {
+        let duration_error = facilitator_core::config::duration::parse("0s").unwrap_err();
+        let literal_error = facilitator_core::config::literal::LiteralSecret {
             path: "network[0].rpc[0]".to_owned(),
-            kind: facilitator::config::literal::LiteralSecretKind::Url,
+            kind: facilitator_core::config::literal::LiteralSecretKind::Url,
         };
         let mut rendered = String::new();
         for value in [

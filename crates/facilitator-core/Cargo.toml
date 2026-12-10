@@ -1,0 +1,47 @@
+[package]
+name                   = "facilitator-core"
+description.workspace  = true
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+keywords.workspace     = true
+categories.workspace   = true
+readme.workspace       = true
+publish                = false
+
+[lib]
+name = "facilitator_core"
+path = "src/lib.rs"
+
+[dependencies]
+r402            = { workspace = true, features = ["facilitator", "axum", "evm-facilitator", "evm-rpc", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+r402-ledger-sql = { workspace = true }
+
+axum             = { workspace = true, features = ["json"] }
+futures-util     = { workspace = true }
+hex              = { workspace = true }
+metrics          = { workspace = true }
+serde            = { workspace = true }
+serde_json       = { workspace = true }
+sha2             = { workspace = true }
+subtle           = { workspace = true }
+thiserror        = { workspace = true }
+toml             = { workspace = true }
+tower-http       = { workspace = true, features = ["cors"] }
+tracing          = { workspace = true }
+zeroize          = { workspace = true }
+bs58             = { workspace = true }
+url              = { workspace = true }
+solana-address   = { workspace = true }
+alloy-primitives = { workspace = true }
+
+[dev-dependencies]
+r402  = { workspace = true, features = ["runtime", "transport-reqwest"] }
+axum  = { workspace = true, features = ["http1", "tokio"] }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

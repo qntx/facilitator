@@ -8,7 +8,7 @@ use r402::svm::signer::{LocalSigner, Signer as _};
 use zeroize::Zeroize;
 
 use crate::config::Config;
-use crate::secret::{Env, Secret, SecretError};
+use crate::secret::{Secret, SecretError, SecretStore};
 
 /// A chain family supported by the facilitator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ pub enum SignerError {
 /// # Errors
 /// Returns [`SignerError`] when a secret cannot be loaded, family usage is
 /// inconsistent, or key material does not parse. Error text never contains a key.
-pub fn load(config: &Config, env: &dyn Env) -> Result<Signers, SignerError> {
+pub fn load(config: &Config, store: &dyn SecretStore) -> Result<Signers, SignerError> {
     let mut inner = BTreeMap::new();
     for network in &config.network {
         let family = match network.family {
@@ -141,7 +141,7 @@ pub fn load(config: &Config, env: &dyn Env) -> Result<Signers, SignerError> {
             let Some(source) = config.signer.get(id) else {
                 continue;
             };
-            let secret = source.load(env).map_err(|source| SignerError::Secret {
+            let secret = store.load(source).map_err(|source| SignerError::Secret {
                 id: id.clone(),
                 source,
             })?;
