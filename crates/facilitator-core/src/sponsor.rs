@@ -54,9 +54,10 @@ fn charge_fault() -> Fault {
 
 /// Creates or strictly checks the sponsorship schema.
 ///
-/// The schema is exactly the `meta` and `charges` tables of the native
-/// sponsorship store. Creation uses one statement per call so constrained SQL
-/// hosts can run the identical schema.
+/// Only tables named `meta` and `charges` are owned by this store. When neither
+/// exists they are created, even beside unrelated tables; when both exist their
+/// stored SQL and schema version must match exactly. One missing table, altered
+/// SQL or another version is a schema error. Unrelated tables are ignored.
 ///
 /// # Errors
 /// Returns [`SponsorStoreError`] when storage fails or the schema does not
@@ -64,7 +65,7 @@ fn charge_fault() -> Fault {
 pub fn initialise<C: Connection>(conn: &mut C) -> Result<(), SponsorStoreError> {
     let valid = conn.transaction(Access::Write, |conn| {
         let tables = conn.query(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'table'",
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'charges')",
             &[],
         )?;
         if tables.is_empty() {
@@ -75,6 +76,9 @@ pub fn initialise<C: Connection>(conn: &mut C) -> Result<(), SponsorStoreError> 
                 &[Value::Integer(SCHEMA_VERSION)],
             )?;
             return Ok(true);
+        }
+        if tables.len() != 2 {
+            return Ok(false);
         }
         let rows = conn.query(
             "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'schema_version'",
@@ -114,8 +118,7 @@ const fn initialise_fault(fault: StorageFault) -> SponsorStoreError {
 fn schema_matches(tables: &[Vec<Option<String>>]) -> bool {
     let meta = table_sql(tables, "meta");
     let charges = table_sql(tables, "charges");
-    tables.len() == 2
-        && meta.is_some_and(|sql| normalise_sql(sql) == normalise_sql(META_SQL))
+    meta.is_some_and(|sql| normalise_sql(sql) == normalise_sql(META_SQL))
         && charges.is_some_and(|sql| normalise_sql(sql) == normalise_sql(CHARGES_SQL))
 }
 

@@ -230,7 +230,10 @@ min_native_balance = 100000000
             CONFIG,
             &temp.path().join("facilitator.toml"),
             &env,
-            Mode { dev: false },
+            Mode {
+                dev: false,
+                ..Mode::default()
+            },
         )
         .unwrap();
         (temp, config)

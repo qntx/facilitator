@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use super::{Config, ConfigError, Family, Ledger, Mode, NetworkConfig};
+use super::{Config, ConfigError, Edition, Family, Ledger, Mode, NetworkConfig};
+use crate::config::RpcSource;
 use crate::rpc::{
     EVM_RPC_RETRIES, SVM_RPC_READ_RETRIES, evm_max_retry_backoff, svm_max_retry_backoff,
 };
+use crate::secret::SecretSource;
 
 /// Validates every cross-field rule of the configuration schema.
 ///
@@ -15,10 +17,11 @@ use crate::rpc::{
 pub fn validate(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     validate_server_and_settle(config)?;
     validate_networks(config)?;
+    validate_edition(config, mode)?;
     validate_auth(config, mode)?;
     validate_cors(config)?;
     validate_limits(config)?;
-    validate_sponsorship(config)
+    validate_sponsorship(config, mode)
 }
 
 fn validate_server_and_settle(config: &Config) -> Result<(), ConfigError> {
@@ -191,6 +194,59 @@ fn validate_shutdown_grace(config: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+const LOCATION_HINTS: [&str; 11] = [
+    "wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me",
+];
+
+fn validate_edition(config: &Config, mode: Mode) -> Result<(), ConfigError> {
+    for (index, network) in config.network.iter().enumerate() {
+        if let Some(hint) = &network.location_hint {
+            if !LOCATION_HINTS.contains(&hint.as_str()) {
+                return Err(ConfigError::LocationHint { index });
+            }
+            if matches!(mode.edition, Edition::Native) {
+                return Err(ConfigError::LocationHintRequiresWorkers { index });
+            }
+        }
+    }
+    match mode.edition {
+        Edition::Native => {
+            if matches!(config.ledger, Ledger::DurableObject { .. }) {
+                return Err(ConfigError::DurableObjectLedgerRequiresWorkers);
+            }
+        }
+        Edition::Workers => {
+            if !matches!(config.ledger, Ledger::DurableObject { .. }) {
+                return Err(ConfigError::WorkersLedgerBackend);
+            }
+            if config.limits.trusted_proxy_hops != 0 {
+                return Err(ConfigError::WorkersTrustedProxyHops);
+            }
+            for (id, source) in &config.signer {
+                if !matches!(source, SecretSource::Env { .. }) {
+                    return Err(ConfigError::WorkersSignerSource { id: id.clone() });
+                }
+            }
+            let invalid_rpc = config
+                .network
+                .iter()
+                .enumerate()
+                .find_map(|(index, network)| {
+                    network
+                        .rpc
+                        .iter()
+                        .enumerate()
+                        .find(|(_, rpc)| !matches!(rpc, RpcSource::UrlEnv(_)))
+                        .map(|(rpc_index, _)| (index, rpc_index))
+                });
+            if let Some((index, rpc_index)) = invalid_rpc {
+                return Err(ConfigError::WorkersRpcSource { index, rpc_index });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_auth(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     if matches!(config.ledger, Ledger::Memory { .. }) && !mode.dev {
         return Err(ConfigError::MemoryLedgerRequiresDev);
@@ -265,10 +321,19 @@ fn path_after_authority(origin: &str) -> bool {
         .is_some_and(|rest| rest.contains('/'))
 }
 
-fn validate_sponsorship(config: &Config) -> Result<(), ConfigError> {
+fn validate_sponsorship(config: &Config, mode: Mode) -> Result<(), ConfigError> {
     let Some(sponsorship) = &config.limits.svm.ata_sponsorship else {
         return Ok(());
     };
+    match mode.edition {
+        Edition::Native if sponsorship.path.is_none() => {
+            return Err(ConfigError::SponsorshipPathRequired);
+        }
+        Edition::Workers if sponsorship.path.is_some() => {
+            return Err(ConfigError::WorkersSponsorshipPath);
+        }
+        _ => {}
+    }
     if !config
         .network
         .iter()
@@ -277,7 +342,7 @@ fn validate_sponsorship(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::SponsorshipWithoutSolana);
     }
     if let Ledger::Sqlite { path, .. } = &config.ledger
-        && path == &sponsorship.path
+        && sponsorship.path.as_ref() == Some(path)
     {
         return Err(ConfigError::SponsorshipLedgerPath);
     }

@@ -57,7 +57,7 @@ trusted_proxy_hops = 0
 
 [limits.svm.ata_sponsorship]      # optional; presence enables sponsorship
 max_per_payer_per_day = 3
-path = "/var/lib/facilitator/sponsorship.db"
+path = "/var/lib/facilitator/sponsorship.db"  # native only; omit for workers
 
 [cors]                             # optional; absent means no CORS middleware
 origins = ["https://app.example"]
@@ -71,6 +71,7 @@ id = "eip155:8453"                 # canonical decimal u64 chain id
 schemes = ["exact"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "BASE_RPC_URL" }, { url_file = "/run/secrets/base-rpc" }]
+location_hint = "enam"                 # workers only; optional object placement hint
 rpc_timeout = "2s"
 
 [network.evm]                      # exactly matching the network namespace

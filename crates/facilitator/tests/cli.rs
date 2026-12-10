@@ -192,6 +192,25 @@ min_native_balance = "1"
             .unwrap()
     }
 
+    #[test]
+    fn workers_probe_is_a_usage_error() {
+        let output = Command::new(env!("CARGO_BIN_EXE_facilitator"))
+            .arg("check")
+            .arg("--edition")
+            .arg("workers")
+            .arg("--probe")
+            .arg("--config")
+            .arg("missing.toml")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--probe cannot be used with --edition workers"),
+            "stderr: {stderr}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn check_probe_reports_ok_and_wrong_chain_fails() {
         let temp = TempDir::new().unwrap();

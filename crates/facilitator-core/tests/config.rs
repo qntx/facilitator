@@ -89,7 +89,13 @@ min_native_balance = "10000000000000000"
     }
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
-        parse_mode(text, Mode { dev: false })
+        parse_mode(
+            text,
+            Mode {
+                dev: false,
+                ..Mode::default()
+            },
+        )
     }
 
     fn parse_mode(text: &str, mode: Mode) -> Result<Config, ConfigError> {
@@ -192,7 +198,16 @@ min_native_balance = "10000000000000000"
     #[test]
     fn c7_memory_ledger_requires_dev() {
         let text = memory_ledger(BASELINE);
-        assert!(parse_mode(&text, Mode { dev: true }).is_ok());
+        assert!(
+            parse_mode(
+                &text,
+                Mode {
+                    dev: true,
+                    ..Mode::default()
+                }
+            )
+            .is_ok()
+        );
         assert!(matches!(
             refuse(&text),
             ConfigError::MemoryLedgerRequiresDev
@@ -207,7 +222,16 @@ min_native_balance = "10000000000000000"
         );
         accept(&anonymous);
         let dev = BASELINE.replace("required = true", "required = false");
-        assert!(parse_mode(&dev, Mode { dev: true }).is_ok());
+        assert!(
+            parse_mode(
+                &dev,
+                Mode {
+                    dev: true,
+                    ..Mode::default()
+                }
+            )
+            .is_ok()
+        );
         assert!(matches!(
             refuse(&dev),
             ConfigError::AuthDisabledRequiresDevOrAnonymous
@@ -461,7 +485,10 @@ min_native_balance = "10000000000000000"
             "127.0.0.1:9998".to_owned(),
         );
         let env = FakeEnv(values);
-        let mode = Mode { dev: false };
+        let mode = Mode {
+            dev: false,
+            ..Mode::default()
+        };
         let parsed = load_str(BASELINE, Path::new("facilitator.toml"), &env, mode).unwrap();
         assert_eq!(parsed.server.listen.port(), 9999);
         assert_eq!(parsed.server.metrics_listen.port(), 9998);
@@ -469,13 +496,64 @@ min_native_balance = "10000000000000000"
         let mut bad_values = HashMap::new();
         bad_values.insert("FACILITATOR_LISTEN".to_owned(), "not-an-address".to_owned());
         let bad_env = FakeEnv(bad_values);
-        let bad_mode = Mode { dev: false };
+        let bad_mode = Mode {
+            dev: false,
+            ..Mode::default()
+        };
         let error =
             load_str(BASELINE, Path::new("facilitator.toml"), &bad_env, bad_mode).unwrap_err();
         assert!(matches!(
             error,
             ConfigError::EnvOverlay {
                 variable: "FACILITATOR_LISTEN"
+            }
+        ));
+    }
+
+    #[test]
+    fn workers_edition_requires_durable_object_env_sources_and_no_proxy_hops() {
+        let workers = BASELINE.replace(
+            "backend = \"sqlite\"
+path = \"ledger.db\"
+capacity = 10000
+busy_timeout = \"2s\"",
+            "backend = \"durable_object\"
+capacity = 10000",
+        );
+        let mode = Mode {
+            dev: false,
+            edition: facilitator_core::config::Edition::Workers,
+        };
+        assert!(parse_mode(&workers, mode).is_ok());
+        assert!(matches!(
+            parse_mode(&workers, Mode::default()).unwrap_err(),
+            ConfigError::DurableObjectLedgerRequiresWorkers
+        ));
+        assert!(matches!(
+            parse_mode(BASELINE, mode).unwrap_err(),
+            ConfigError::WorkersLedgerBackend
+        ));
+        let proxied = workers.replace("trusted_proxy_hops = 0", "trusted_proxy_hops = 1");
+        assert!(matches!(
+            parse_mode(&proxied, mode).unwrap_err(),
+            ConfigError::WorkersTrustedProxyHops
+        ));
+        let file_signer = workers
+            .replace("kind = \"env\"", "kind = \"file\"")
+            .replace("var = \"EVM_KEY\"", "path = \"evm.key\"");
+        assert!(matches!(
+            parse_mode(&file_signer, mode).unwrap_err(),
+            ConfigError::WorkersSignerSource { .. }
+        ));
+        let file_rpc = workers.replace(
+            "rpc = [{ url_env = \"EVM_RPC\" }]",
+            "rpc = [{ url_file = \"evm.rpc\" }]",
+        );
+        assert!(matches!(
+            parse_mode(&file_rpc, mode).unwrap_err(),
+            ConfigError::WorkersRpcSource {
+                index: 0,
+                rpc_index: 0
             }
         ));
     }
@@ -501,6 +579,59 @@ min_native_balance = "10000000000000000"
         assert!(matches!(
             refuse(&same_path),
             ConfigError::SponsorshipLedgerPath
+        ));
+    }
+
+    #[test]
+    fn sponsorship_path_rules_depend_on_edition() {
+        let signer = "\n[signer.svm-hot]\nkind = \"env\"\nvar = \"SVM_KEY\"\n";
+        let network = solana_network("\"svm-hot\"", "{ url_env = \"SVM_RPC\" }");
+        let table = "\n[limits.svm.ata_sponsorship]\nmax_per_payer_per_day = 3\n";
+        let text = format!("{BASELINE}{signer}{network}{table}");
+        assert!(matches!(
+            refuse(&text),
+            ConfigError::SponsorshipPathRequired
+        ));
+
+        let workers = text.replace(
+            "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
+            "backend = \"durable_object\"\ncapacity = 10000",
+        );
+        let mode = Mode {
+            dev: false,
+            edition: facilitator_core::config::Edition::Workers,
+        };
+        assert!(parse_mode(&workers, mode).is_ok());
+        let with_path = format!("{workers}path = \"sponsorship.db\"\n");
+        assert!(matches!(
+            parse_mode(&with_path, mode).unwrap_err(),
+            ConfigError::WorkersSponsorshipPath
+        ));
+    }
+
+    #[test]
+    fn location_hints_are_workers_only_and_documented() {
+        let hinted = BASELINE.replace(
+            "rpc_timeout = \"2s\"",
+            "rpc_timeout = \"2s\"\nlocation_hint = \"enam\"",
+        );
+        assert!(matches!(
+            refuse(&hinted),
+            ConfigError::LocationHintRequiresWorkers { index: 0 }
+        ));
+        let workers = hinted.replace(
+            "backend = \"sqlite\"\npath = \"ledger.db\"\ncapacity = 10000\nbusy_timeout = \"2s\"",
+            "backend = \"durable_object\"\ncapacity = 10000",
+        );
+        let mode = Mode {
+            dev: false,
+            edition: facilitator_core::config::Edition::Workers,
+        };
+        assert!(parse_mode(&workers, mode).is_ok());
+        let invalid = workers.replace("location_hint = \"enam\"", "location_hint = \"moon\"");
+        assert!(matches!(
+            parse_mode(&invalid, mode).unwrap_err(),
+            ConfigError::LocationHint { index: 0 }
         ));
     }
 

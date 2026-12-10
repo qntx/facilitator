@@ -28,10 +28,46 @@ It runs, in CI order: `fmt-check`, `taplo`, `lint`, `wasm`, `test`,
 `.github/nightly-toolchain` is bumped by a maintainer pull request that
 also fixes any new lints.
 
+## Commands
+
+Black-box conformance suite (same cases against the native and Workers
+editions):
+
+```bash
+crates/facilitator-conformance/run.sh native
+crates/facilitator-conformance/run.sh worker
+```
+
+Remote mode runs the no-process-control cases against a deployment after
+writing the generated configuration and secrets locally:
+
+```bash
+FACILITATOR_URL=<url> FACILITATOR_REMOTE_READY=<file> \
+  crates/facilitator-conformance/run.sh remote
+```
+
+`FACILITATOR_CONFORMANCE_RPC_EVM` and `FACILITATOR_CONFORMANCE_RPC_SVM`
+override only the RPC URLs written into that generated configuration;
+`FACILITATOR_CONFORMANCE_REPEAT=<n>` repeats the EVM and SVM verify/settle
+cases with fresh payments.
+
+Durable Object ledger contract suite:
+
+```bash
+crates/facilitator-conformance/ledger-contract.sh target/ledger-contract-local
+```
+
+The Workers runs need Node 22, `worker-build` 0.9.0 and wrangler 4.164.0
+through `npx`. Build Workers release output with
+`CARGO_PROFILE_RELEASE_STRIP=debuginfo` so the wasm `target_features`
+section survives stripping; `run.sh worker` already does this.
+
 ## Deviations from the product design
 
 - Process-level chain tests live in `crates/facilitator/tests/` because they
   need `CARGO_BIN_EXE_facilitator`.
+- Edition differences are documented in the `facilitator-worker` crate doc
+  and generated README rather than duplicated here.
 - `[[network]].rpc` entries have no `weight`: r402 provides ordered failover
   only.
 - `[network.evm] legacy/gas_cap/max_priority_fee_per_gas` bound transaction
@@ -40,9 +76,10 @@ also fixes any new lints.
   `[limits] ip_prefix_v4/v6, max_clients, trusted_proxy_hops` bound client-key
   memory and proxy handling; `[cors]` explicitly enables browser cross-origin
   access.
-- `limits.svm.ata_sponsorship` is enabled by the table's presence and requires
-  `path`; sponsorship without a per-payer budget is not configurable, so there
-  is no `enabled` flag.
+- `limits.svm.ata_sponsorship` is enabled by the table's presence. The native
+  edition requires `path`; the Workers edition refuses it and stores the budget
+  in the network object. Sponsorship without a per-payer budget is not
+  configurable, so there is no `enabled` flag.
 - C6 requires `shutdown_grace` to exceed the largest RPC call budget rather
   than merely reaching `settle.timeout`.
 - Secret files below systemd's `$CREDENTIALS_DIRECTORY` may carry the
@@ -89,10 +126,11 @@ also fixes any new lints.
   call has a timeout. No lock is held across `.await`.
 - One `ReqwestTransport` per process, built at command entry and shared by
   every RPC provider.
-- Tests that bind sockets use 127.0.0.1 ports 18600–18649 for crate
-  tests and 18650–18699 for process-level chain tests. The upstream x402
-  e2e driver (`e2e/upstream.sh`) uses the whole 18650–18699 window and must
-  not run concurrently with the process-level tests. Prefer in-memory
+- Tests that bind sockets use 127.0.0.1 ports 18600–18629 for crate
+  tests, 18630–18649 for the black-box conformance editions, and
+  18650–18699 for process-level chain tests. The upstream x402 e2e driver
+  (`e2e/upstream.sh`) uses the whole 18650–18699 window and must not run
+  concurrently with the process-level tests. Prefer in-memory
   `Router::oneshot` tests when no socket is needed. `#[allow]` needs a
   reason and panicking/cast lint allows are never permitted outside test
   code.
@@ -101,9 +139,10 @@ also fixes any new lints.
   — nothing else. No protocol logic of its own.
 - The engine's `verify_timeout` is set from `settle.timeout` (one verify
   must fit inside the settle budget); it is not a configuration field.
-- ATA sponsorship state lives in the product's own SQLite file configured by
-  `limits.svm.ata_sponsorship.path`, never in r402's ledger file. SQL runs
-  through `r402_ledger_sql::Connection`.
+- Native ATA sponsorship state lives in the product's own SQLite file configured
+  by `limits.svm.ata_sponsorship.path`, never in r402's ledger file. Workers ATA
+  sponsorship state lives in the network object's Durable Object SQL storage.
+  SQL runs through `r402_ledger_sql::Connection`.
 - Per-key network scopes and rate limits run in r402's authorisation hook;
   product middleware performs only path gating, client-prefix limits and
   bearer authentication.

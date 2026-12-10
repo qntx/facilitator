@@ -1,5 +1,5 @@
 [workspace]
-members  = ["crates/facilitator", "crates/facilitator-core", "crates/facilitator-worker"]
+members  = ["crates/facilitator", "crates/facilitator-core", "crates/facilitator-worker", "crates/facilitator-conformance"]
 resolver = "3"
 
 [workspace.package]
@@ -15,14 +15,14 @@ categories   = ["network-programming", "cryptography::cryptocurrencies"]
 readme       = "README.md"
 
 [workspace.dependencies]
-# r402 is consumed as a git dependency pinned to a full commit until r402 1.0
-# ships on crates.io; the cutover PR replaces it with crates.io versions.
-r402            = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06", default-features = false }
-r402-testkit    = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06", default-features = false }
-r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "a8a919b901e80be351d463d7fa4dcb9449642b06" }
+# r402 is consumed as a git dependency pinned to r402 next; the cutover PR replaces it with crates.io versions.
+r402            = { git = "https://github.com/qntx/r402", rev = "4db0a629ecfde0633026db7d918c0651e5c744ed", default-features = false }
+r402-testkit    = { git = "https://github.com/qntx/r402", rev = "4db0a629ecfde0633026db7d918c0651e5c744ed", default-features = false }
+r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "4db0a629ecfde0633026db7d918c0651e5c744ed" }
 
 tokio                       = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 axum                        = { version = "0.8.9", default-features = false }
+http                        = { version = "1.6.0" }
 tower                       = { version = "0.5.3", features = ["util"] }
 tower-http                  = { version = "0.6.11", features = ["cors", "limit", "trace"] }
 serde                       = { version = "1.0.230", features = ["derive", "std"] }
@@ -45,9 +45,17 @@ thiserror                   = { version = "2.0.21", default-features = false, fe
 rusqlite                    = { version = "0.43.0", default-features = false, features = ["bundled"] }
 solana-address              = { version = "2.9.1", default-features = false, features = ["copy", "decode", "curve25519", "sha2", "std"] }
 futures-util                = { version = "0.3.34", default-features = false, features = ["std"] }
+futures-executor            = { version = "=0.3.30" }
 getrandom                   = { version = "=0.4.3", default-features = false, features = ["std"] }
 getrandom02                 = { package = "getrandom", version = "0.2.17", default-features = false }
 getrandom03                 = { package = "getrandom", version = "0.3.4", default-features = false }
+worker                      = { version = "=0.9.0", features = ["http", "axum"] }
+wasm-bindgen                = { version = "=0.2.130" }
+wasm-bindgen-futures        = { version = "=0.4.80" }
+js-sys                      = { version = "=0.3.107" }
+web-sys                     = { version = "=0.3.107" }
+futures-channel             = { version = "0.3.31" }
+proptest                    = { version = "=1.12.0", default-features = false, features = ["std"] }
 
 # dev-only
 tempfile         = { version = "3.27.0" }

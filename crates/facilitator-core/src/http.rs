@@ -466,6 +466,8 @@ fn mask_ip(ip: IpAddr, v4_prefix: u8, v6_prefix: u8) -> IpAddr {
             let bits = u32::from(ip);
             let masked = if v4_prefix >= 32 {
                 bits
+            } else if v4_prefix == 0 {
+                0
             } else {
                 bits & (u32::MAX << (32 - v4_prefix))
             };
@@ -475,6 +477,8 @@ fn mask_ip(ip: IpAddr, v4_prefix: u8, v6_prefix: u8) -> IpAddr {
             let bits = u128::from(ip);
             let masked = if v6_prefix >= 128 {
                 bits
+            } else if v6_prefix == 0 {
+                0
             } else {
                 bits & (u128::MAX << (128 - v6_prefix))
             };

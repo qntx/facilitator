@@ -852,7 +852,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit",
+ "matchit 0.8.4",
  "memchr",
  "mime",
  "percent-encoding",
@@ -1124,8 +1124,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
  "serde",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -1727,6 +1729,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "facilitator-conformance"
+version = "1.0.0-alpha.0"
+dependencies = [
+ "alloy-primitives",
+ "alloy-sol-types",
+ "axum",
+ "bs58",
+ "r402",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
 name = "facilitator-core"
 version = "1.0.0-alpha.0"
 dependencies = [
@@ -1756,10 +1774,32 @@ dependencies = [
 name = "facilitator-worker"
 version = "1.0.0-alpha.0"
 dependencies = [
+ "axum",
  "facilitator-core",
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
+ "governor",
+ "http",
+ "js-sys",
+ "metrics",
+ "proptest",
+ "r402",
+ "r402-ledger-sql",
+ "r402-testkit",
+ "serde",
+ "serde_json",
+ "solana-address",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "worker",
 ]
 
 [[package]]
@@ -1924,6 +1964,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-io"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+
+[[package]]
+name = "futures-macro"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "futures-sink"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1948,8 +2005,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
+ "futures-io",
+ "futures-macro",
  "futures-sink",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -2102,6 +2162,7 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+ "rustc-std-workspace-alloc",
 ]
 
 [[package]]
@@ -2827,6 +2888,12 @@ dependencies = [
 
 [[package]]
 name = "matchit"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
+
+[[package]]
+name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
@@ -3097,6 +3164,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pin-project"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6c2123f4708bbd422630a6dae7c03f678b1ce1f1c99e4c4b3beac69c8174cc9"
+dependencies = [
+ "pin-project-internal",
+]
+
+[[package]]
+name = "pin-project-internal"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3330,7 +3417,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "r402"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-client",
  "r402-core",
@@ -3346,7 +3433,7 @@ dependencies = [
 [[package]]
 name = "r402-client"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
 ]
@@ -3354,7 +3441,7 @@ dependencies = [
 [[package]]
 name = "r402-core"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -3366,7 +3453,7 @@ dependencies = [
 [[package]]
 name = "r402-evm"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "alloy-consensus",
  "alloy-json-rpc",
@@ -3386,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "r402-facilitator"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "axum",
  "bytes",
@@ -3399,7 +3486,7 @@ dependencies = [
 [[package]]
 name = "r402-http"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -3419,7 +3506,7 @@ dependencies = [
 [[package]]
 name = "r402-ledger-sql"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
  "serde",
@@ -3430,7 +3517,7 @@ dependencies = [
 [[package]]
 name = "r402-ledger-sqlite"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "futures-channel",
  "r402-core",
@@ -3442,7 +3529,7 @@ dependencies = [
 [[package]]
 name = "r402-server"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
  "thiserror",
@@ -3452,7 +3539,7 @@ dependencies = [
 [[package]]
 name = "r402-svm"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -3473,7 +3560,7 @@ dependencies = [
 [[package]]
 name = "r402-testkit"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "futures-executor",
  "proptest",
@@ -3485,7 +3572,7 @@ dependencies = [
 [[package]]
 name = "r402-transport"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=a8a919b901e80be351d463d7fa4dcb9449642b06#a8a919b901e80be351d463d7fa4dcb9449642b06"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
  "reqwest",
@@ -3802,6 +3889,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e75f6a532d0fd9f7f13144f392b6ad56a32696bfcd9c78f797f16bbb6f072d6"
 
 [[package]]
+name = "rustc-std-workspace-alloc"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9d441c3b2ebf55cebf796bfdc265d67fa09db17b7bb6bd4be75c509e1e8fec3"
+
+[[package]]
 name = "rustc_version"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3912,6 +4005,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "same-file"
@@ -4081,6 +4180,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-wasm-bindgen"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
+dependencies = [
+ "js-sys",
+ "serde",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4131,6 +4241,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
+ "serde",
 ]
 
 [[package]]
@@ -4604,6 +4726,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "strum"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4687,7 +4830,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5187,6 +5330,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-streams"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "434504846030952e6c0d1e0abf6cb4be16f56e129a9af54a4452d5a2a40f84b1"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5500,6 +5656,66 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "worker"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d055db1ea6baa6c329730897f63ff7b6ac93c46a9f053804e497e5960eb98e3"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "futures-channel",
+ "futures-util",
+ "http",
+ "http-body",
+ "js-sys",
+ "matchit 0.7.3",
+ "pin-project",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "serde_urlencoded",
+ "strum",
+ "tokio",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-streams",
+ "web-sys",
+ "worker-macros",
+ "worker-sys",
+]
+
+[[package]]
+name = "worker-macros"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37729e2aa37d2bc2a755e4cc71c6e567b31496c0f2de634c200608aa70bd3ead"
+dependencies = [
+ "async-trait",
+ "proc-macro2",
+ "quote",
+ "strum",
+ "syn 3.0.10",
+ "wasm-bindgen",
+ "wasm-bindgen-macro-support",
+ "worker-sys",
+]
+
+[[package]]
+name = "worker-sys"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9adbe3d1305578979a7019a140bbfb7448254e73c0e62521717e4ce8c2ab5a64"
+dependencies = [
+ "cfg-if",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "writeable"

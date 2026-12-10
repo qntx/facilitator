@@ -39,7 +39,8 @@ crate documentation (`cargo doc -p facilitator`) and enforced by
 `deploy/` contains the pinned distroless container build, a hardened Docker
 Compose/Caddy example and a hardened systemd unit. The operational runbook —
 first-run checks, probes, rotation, upgrades, backup/restore and alerting — is
-[docs/operations.md](docs/operations.md).
+[docs/operations.md](docs/operations.md). The Cloudflare Workers deployment guide is
+[docs/workers.md](docs/workers.md).
 
 ## Quick links
 
