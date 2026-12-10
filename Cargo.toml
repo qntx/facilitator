@@ -15,11 +15,10 @@ categories   = ["network-programming", "cryptography::cryptocurrencies"]
 readme       = "README.md"
 
 [workspace.dependencies]
-# r402 is consumed as a git dependency pinned to the qntx/r402#168 head until it merges
-# ships on crates.io; the cutover PR replaces it with crates.io versions.
-r402            = { git = "https://github.com/qntx/r402", rev = "1c3653470ef2dc112224bf6190136e0f865db7d4", default-features = false }
-r402-testkit    = { git = "https://github.com/qntx/r402", rev = "1c3653470ef2dc112224bf6190136e0f865db7d4", default-features = false }
-r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "1c3653470ef2dc112224bf6190136e0f865db7d4" }
+# r402 is consumed as a git dependency pinned to r402 next; the cutover PR replaces it with crates.io versions.
+r402            = { git = "https://github.com/qntx/r402", rev = "4db0a629ecfde0633026db7d918c0651e5c744ed", default-features = false }
+r402-testkit    = { git = "https://github.com/qntx/r402", rev = "4db0a629ecfde0633026db7d918c0651e5c744ed", default-features = false }
+r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "4db0a629ecfde0633026db7d918c0651e5c744ed" }
 
 tokio                       = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 axum                        = { version = "0.8.9", default-features = false }

@@ -3417,7 +3417,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "r402"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-client",
  "r402-core",
@@ -3433,7 +3433,7 @@ dependencies = [
 [[package]]
 name = "r402-client"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
 ]
@@ -3441,7 +3441,7 @@ dependencies = [
 [[package]]
 name = "r402-core"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -3453,7 +3453,7 @@ dependencies = [
 [[package]]
 name = "r402-evm"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "alloy-consensus",
  "alloy-json-rpc",
@@ -3473,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "r402-facilitator"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "axum",
  "bytes",
@@ -3486,7 +3486,7 @@ dependencies = [
 [[package]]
 name = "r402-http"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -3506,7 +3506,7 @@ dependencies = [
 [[package]]
 name = "r402-ledger-sql"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
  "serde",
@@ -3517,7 +3517,7 @@ dependencies = [
 [[package]]
 name = "r402-ledger-sqlite"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "futures-channel",
  "r402-core",
@@ -3529,7 +3529,7 @@ dependencies = [
 [[package]]
 name = "r402-server"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
  "thiserror",
@@ -3539,7 +3539,7 @@ dependencies = [
 [[package]]
 name = "r402-svm"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -3560,7 +3560,7 @@ dependencies = [
 [[package]]
 name = "r402-testkit"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "futures-executor",
  "proptest",
@@ -3572,7 +3572,7 @@ dependencies = [
 [[package]]
 name = "r402-transport"
 version = "1.0.0-alpha.0"
-source = "git+https://github.com/qntx/r402?rev=1c3653470ef2dc112224bf6190136e0f865db7d4#1c3653470ef2dc112224bf6190136e0f865db7d4"
+source = "git+https://github.com/qntx/r402?rev=4db0a629ecfde0633026db7d918c0651e5c744ed#4db0a629ecfde0633026db7d918c0651e5c744ed"
 dependencies = [
  "r402-core",
  "reqwest",
