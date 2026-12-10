@@ -171,9 +171,7 @@ impl KeyLimiter for AllowKeys {
 }
 
 fn configuration_response() -> worker::Result<Response> {
-    let body = serde_json::json!({"error":"configuration"});
-    let response = Response::from_json(&body)?;
-    Ok(response.with_status(500))
+    crate::imp::config::configuration_response()
 }
 
 fn axum_configuration_response() -> AxumResponse {

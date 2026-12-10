@@ -22,7 +22,9 @@ use worker::wasm_bindgen::JsValue;
 use worker::wasm_bindgen::prelude::wasm_bindgen;
 use worker::{Env, State};
 
-use crate::imp::config::{WorkerSecretStore, load_config};
+use crate::imp::config::{
+    WorkerSecretStore, configuration_response as shared_configuration_response, load_config,
+};
 use crate::imp::ledger::{DurableSql, SendDurableSql};
 use crate::imp::observability;
 use crate::imp::runtime::{JsClock, JsRateClock, ObjectSpawn, runtime};
@@ -220,7 +222,7 @@ fn build_object(state: &Rc<State>, env: &Env) -> Result<Built, String> {
 }
 
 fn configuration_response() -> worker::Result<web_sys::Response> {
-    Ok(worker::Response::from_json(&serde_json::json!({"error":"configuration"}))?.into())
+    Ok(shared_configuration_response()?.into())
 }
 
 async fn snapshot_response_async(built: &BuiltParts) -> worker::Result<web_sys::Response> {

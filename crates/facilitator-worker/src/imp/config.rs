@@ -69,3 +69,13 @@ pub(crate) fn load_config(env: &worker::Env) -> Result<Config, String> {
     )
     .map_err(|error| error.to_string())
 }
+
+/// Configuration error response for the Workers runtime: the product body with status 500.
+///
+/// # Errors
+///
+/// Returns a worker error when the response cannot be constructed.
+pub(crate) fn configuration_response() -> worker::Result<worker::Response> {
+    let body = serde_json::json!({"error":"configuration"});
+    Ok(worker::Response::from_json(&body)?.with_status(500))
+}
