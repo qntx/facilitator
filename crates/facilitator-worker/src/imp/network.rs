@@ -98,28 +98,12 @@ impl ReadySource for ObjectReady {
 
 type ObjectLedger = InlineLedger<SendDurableSql>;
 
+#[derive(Clone)]
 struct Built {
     router: axum::Router,
     readiness: Arc<Readiness>,
     ledger: Arc<ObjectLedger>,
     facilitator: r402::facilitator::Facilitator,
-}
-
-#[derive(Clone)]
-struct BuiltParts {
-    router: axum::Router,
-    readiness: Arc<Readiness>,
-    ledger: Arc<ObjectLedger>,
-    facilitator: r402::facilitator::Facilitator,
-}
-
-fn parts(built: &Built) -> BuiltParts {
-    BuiltParts {
-        router: built.router.clone(),
-        readiness: Arc::clone(&built.readiness),
-        ledger: Arc::clone(&built.ledger),
-        facilitator: built.facilitator.clone(),
-    }
 }
 
 fn capacity(config: &Config) -> Result<usize, String> {
@@ -225,7 +209,7 @@ fn configuration_response() -> worker::Result<web_sys::Response> {
     Ok(shared_configuration_response()?.into())
 }
 
-async fn snapshot_response_async(built: &BuiltParts) -> worker::Result<web_sys::Response> {
+async fn snapshot_response_async(built: &Built) -> worker::Result<web_sys::Response> {
     let snapshot = built.readiness.snapshot().await;
     let in_flight = built.facilitator.in_flight();
     Ok(worker::Response::from_json(&serde_json::json!({
@@ -241,7 +225,7 @@ async fn snapshot_response_async(built: &BuiltParts) -> worker::Result<web_sys::
 
 fn schedule_sweep(
     state: &SendWrapper<Rc<State>>,
-    built: &BuiltParts,
+    built: &Built,
     last_sweep: &SendWrapper<Rc<Cell<u64>>>,
 ) {
     let now = JsClock.now().as_secs();
@@ -260,7 +244,7 @@ fn schedule_sweep(
 
 async fn route(
     state: SendWrapper<Rc<State>>,
-    built: &BuiltParts,
+    built: &Built,
     last_sweep: SendWrapper<Rc<Cell<u64>>>,
     req: web_sys::Request,
 ) -> worker::Result<web_sys::Response> {
@@ -362,7 +346,7 @@ impl NetworkObject {
             }
             let selected = {
                 let borrowed = built_slot.borrow();
-                borrowed.as_ref().map(parts)
+                borrowed.as_ref().cloned()
             };
             let result = match selected {
                 Some(built) => {
