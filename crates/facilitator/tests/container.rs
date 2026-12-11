@@ -510,6 +510,10 @@ mod tests {
         wait_caddy_up(&image).await;
         assert_compose_hardening(&image);
 
+        let temp = tempdir();
+        let client = https_client(&image, temp.path()).await;
+        let facilitator_url = format!("https://{DOMAIN}:{CONTAINER_CADDY_HTTPS_PORT}");
+        wait_ready(&client, &facilitator_url).await;
         let facilitator_id = compose_ps(&image, "facilitator");
         let caddy_id = compose_ps(&image, "caddy");
         start_forwarded_clients(&mut cleanup, &caddy_id);
@@ -521,10 +525,6 @@ mod tests {
         assert!(wget_supported(&client_b));
         assert!(!wget_supported(&client_a));
 
-        let temp = tempdir();
-        let client = https_client(&image, temp.path()).await;
-        let facilitator_url = format!("https://{DOMAIN}:{CONTAINER_CADDY_HTTPS_PORT}");
-        wait_ready(&client, &facilitator_url).await;
         let payments = EvmPayments::with_client_builder(
             &chain,
             &facilitator_url,
