@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: qntx/workflows/.github/workflows/ci-rust.yml@v2
+    uses: qntx/workflows/.github/workflows/ci-rust.yml@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
     permissions:
       contents: read
     with:
@@ -30,7 +30,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
