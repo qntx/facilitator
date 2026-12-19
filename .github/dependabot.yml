@@ -2,10 +2,17 @@
 # Dependabot proposes it (the repository's supply-chain rule); security
 # updates are not delayed. A maintainer reviews each Dependabot pull
 # request (changelog read) and adds it to the merge queue manually.
-# Cargo, Docker images below deploy/, and GitHub Actions are covered.
+# The Rust toolchain, Cargo, Docker images below deploy/, and GitHub
+# Actions are covered.
 
 version: 2
 updates:
+  - package-ecosystem: "rust-toolchain"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:

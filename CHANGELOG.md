@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog]; this project follows
 
 ### Changed
 
+- The CI workflows are pinned to qntx/workflows v4.1.1 and the required
+  gate enforces the org repository conformance checks.
+- Product quick-start, configuration, deployment and operations
+  documentation moved from the README into the Fumadocs tree in `docs/`;
+  the README now follows the org minimal house style.
 - `main` is the 1.0 development line and pull requests target it. The
   version line continues as `1.0.0-alpha.N`; `1.0.0` is a release from
   `main`. The legacy 0.x line is archived at `archive/legacy-main` and
