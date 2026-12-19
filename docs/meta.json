@@ -1,0 +1,5 @@
+{
+  "title": "facilitator",
+  "description": "Guides for configuring, deploying, and operating the facilitator.",
+  "pages": ["index", "quickstart", "configuration", "operations", "workers"]
+}

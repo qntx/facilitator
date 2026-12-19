@@ -1,4 +1,7 @@
-# Deploying the Workers edition
+---
+title: Deploying the Workers edition
+description: Deploy and operate the Cloudflare Workers edition of the facilitator.
+---
 
 The Workers edition is one stateless entry Worker plus one SQLite-backed
 Durable Object per configured network. This guide deploys
@@ -110,7 +113,7 @@ once per request. Measured on 2026-12-09 from a deployed Durable Object probe (m
 `getHealth` calls after one warm-up):
 
 | Object placement | `https://sepolia.base.org` | `https://ethereum-sepolia-rpc.publicnode.com` | `https://api.devnet.solana.com` |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | no hint, first request from Singapore (SIN) | 239 ms | 171.5 ms | 7.5 ms |
 | `enam` (ATL) | 19 ms | 22.5 ms | 23 ms |
 | `wnam` (SEA) | 67.5 ms | 74.5 ms | 62.5 ms |
@@ -179,7 +182,7 @@ CPU time per invocation from `wrangler tail` (`cpuTime`), two remote conformance
 payments):
 
 | Invocation | median | p90 | max |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | object `/settle` EVM | 12–13 ms | 13–14 ms | 18 ms |
 | object `/settle` SVM | 9–10 ms | 9–13 ms | 19 ms |
 | object `/verify` EVM | 5 ms | 5–6 ms | 8 ms |

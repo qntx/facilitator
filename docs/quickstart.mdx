@@ -1,0 +1,25 @@
+---
+title: Quick start
+description: Run the local gate, validate an example configuration, and start the facilitator locally.
+---
+
+## Local gate
+
+```bash
+just ci
+```
+
+`just ci` runs the full local gate in CI order.
+
+## Validate and serve
+
+```bash
+cargo run -p facilitator -- check --config config/local-evm.toml
+cargo run -p facilitator -- serve --config config/local-evm.toml
+```
+
+`facilitator check` validates the configuration, loads the secrets and
+(with `--probe`) opens the ledger, builds the mechanisms and runs every
+startup probe. `facilitator serve` does the same and then serves the
+x402 facilitator endpoints on `server.listen` and the metrics on
+`server.metrics_listen`.

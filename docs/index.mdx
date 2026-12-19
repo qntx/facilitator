@@ -1,0 +1,25 @@
+---
+title: facilitator
+description: Guides for configuring, deploying, and operating the facilitator.
+---
+
+facilitator is a long-running server that hosts the r402 facilitator engine
+with a durable SQLite settlement ledger, bearer authentication, rate limits,
+readiness probes, Prometheus metrics and JSON logs. The x402 protocol comes
+from r402; this product adds configuration, secrets, wiring, auth, limits,
+readiness, metrics, logs and lifecycle — nothing else.
+
+## Guides
+
+- [Quick start](./quickstart) — run the local gate, validate a configuration and serve locally.
+- [Configuration](./configuration) — examples, schema documentation and validation.
+- [Operations](./operations) — first-run checks, probes, rotation, upgrades, backup/restore and alerting.
+- [Workers](./workers) — deploy and operate the Cloudflare Workers edition.
+
+## Deployment artifacts
+
+`deploy/` contains the pinned distroless container build, a hardened Docker
+Compose/Caddy example and a hardened systemd unit. The operational runbook —
+first-run checks, probes, rotation, upgrades, backup/restore and alerting — is
+[Operations](./operations). The Cloudflare Workers deployment guide is
+[Workers](./workers).
