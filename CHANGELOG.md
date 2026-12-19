@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog]; this project follows
 
 ### Changed
 
+- CI runs the upstream x402 end-to-end matrix for TypeScript, Go and Python.
 - The CI workflows are pinned to qntx/workflows v4.1.1 and the required
   gate enforces the org repository conformance checks.
 - Product quick-start, configuration, deployment and operations

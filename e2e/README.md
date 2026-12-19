@@ -13,9 +13,10 @@ the `rust` facilitator component.
 The matrix is v2 over HTTP with the `exact` scheme on local EVM and SVM chains.
 The only real facilitator is `rust`; the harness's mock facilitator is present
 only because upstream servers use it as a fallback while starting. TypeScript,
-Go, and Python clients and servers are selected locally. CI selects TypeScript
-and Go; Python is run locally because it requires `uv` and a Python 3.10
-installation that the repository does not otherwise use.
+Go, and Python clients and servers are available locally, and CI runs all three
+languages. The driver default remains TypeScript and Go so the minimal local
+matrix does not install a Python toolchain; select Python explicitly when its
+components are needed.
 
 The EVM chain is anvil chain 31337 with the repository's `TestUSDC` fixture
 deployed with EIP-712 name `USDC` and version `2`. The SVM chain is a fresh
