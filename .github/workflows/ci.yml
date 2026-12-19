@@ -37,7 +37,7 @@ jobs:
       - run: npx --yes @taplo/cli@0.7.0 fmt --check
 
   ci:
-    uses: qntx/workflows/.github/workflows/ci-rust.yml@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
+    uses: qntx/workflows/.github/workflows/ci-rust.yml@735699cf6f3b4c95cd47068a17ae4e3d13e71a6d # v4.1.1
     permissions:
       contents: read
     with:
@@ -47,6 +47,16 @@ jobs:
       # the cutover state; the cutover PR re-enables package-check.
       package-check: false
       each-feature: true
+
+  conformance:
+    uses: qntx/workflows/.github/workflows/ci-conformance.yml@735699cf6f3b4c95cd47068a17ae4e3d13e71a6d # v4.1.1
+    permissions:
+      contents: read
+    with:
+      languages: rust
+      license-policy: rust-dual
+      release-kinds: binary,container
+      strictness: enforce
 
   toolchain:
     runs-on: ubuntu-latest
@@ -79,7 +89,7 @@ jobs:
       - run: cargo build --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker
       - run: cargo clippy --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker -- -D warnings
       # The native graph is checked by the ci job; this checks the wasm graph.
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
           arguments: --target wasm32-unknown-unknown
@@ -102,8 +112,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: nightly-${{ needs.toolchain.outputs.nightly }}
-      # group_imports and other rustfmt.toml options are nightly-only:
-      # the pinned toolchain in the ci job silently skips them.
+      # Use the pinned nightly for rustfmt and clippy so local and CI lint
+      # results match exactly.
       - run: cargo +"$NIGHTLY" fmt --all -- --check
       - run: cargo +"$NIGHTLY" clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -389,7 +399,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [taplo, ci, wasm32, toolchain, nightly-lint, checks, evm-chain, conformance-native, conformance-worker, svm-chain, container]
+    needs: [taplo, ci, conformance, wasm32, toolchain, nightly-lint, checks, evm-chain, conformance-native, conformance-worker, svm-chain, container]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

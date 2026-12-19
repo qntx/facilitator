@@ -1,4 +1,7 @@
-# Deploying the Workers edition
+---
+title: Deploying the Workers edition
+description: Deploy and operate the Cloudflare Workers edition of the facilitator.
+---
 
 The Workers edition is one stateless entry Worker plus one SQLite-backed
 Durable Object per configured network. This guide deploys
@@ -50,7 +53,7 @@ npx --yes wrangler@4.164.0 deploy --config crates/facilitator-worker/wrangler.to
 `FACILITATOR_CONFIG` is one environment variable containing the whole TOML
 document. Workers environment variables are limited to 5 KB each, so keep the
 document small and use secret names rather than secret values
-(<https://developers.cloudflare.com/workers/platform/limits/#environment-variables>).
+([Cloudflare Workers environment-variable limits](https://developers.cloudflare.com/workers/platform/limits/#environment-variables)).
 
 For the Workers edition:
 
@@ -82,7 +85,7 @@ npx --yes wrangler@4.164.0 secret put EVM_RPC_URL --config crates/facilitator-wo
 Use secrets rather than vars because vars are part of the deployment
 configuration and are not protected as secret material. `wrangler secret put`
 creates and immediately deploys a new version
-(<https://developers.cloudflare.com/workers/configuration/secrets/>). For
+([Cloudflare Workers secrets documentation](https://developers.cloudflare.com/workers/configuration/secrets/)). For
 gradual deployments use `wrangler versions secret put` followed by
 `wrangler versions deploy`.
 
@@ -100,7 +103,7 @@ it to `get_by_name_with_location_hint` for both traffic forwarding and
 readiness fan-out. Cloudflare applies a hint only when the object is first
 created; it is best effort, not a guarantee or a jurisdiction, and existing
 objects do not move because the hint changes
-(<https://developers.cloudflare.com/durable-objects/reference/data-location/>).
+([Cloudflare Durable Object data-location documentation](https://developers.cloudflare.com/durable-objects/reference/data-location/)).
 
 ### Recommended `location_hint` (measured)
 
@@ -110,7 +113,7 @@ once per request. Measured on 2026-12-09 from a deployed Durable Object probe (m
 `getHealth` calls after one warm-up):
 
 | Object placement | `https://sepolia.base.org` | `https://ethereum-sepolia-rpc.publicnode.com` | `https://api.devnet.solana.com` |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | no hint, first request from Singapore (SIN) | 239 ms | 171.5 ms | 7.5 ms |
 | `enam` (ATL) | 19 ms | 22.5 ms | 23 ms |
 | `wnam` (SEA) | 67.5 ms | 74.5 ms | 62.5 ms |
@@ -128,10 +131,10 @@ move.
 
 Treat every deployment as a possible object restart. Durable Object memory is
 not preserved across eviction or hibernation
-(<https://developers.cloudflare.com/durable-objects/reference/in-memory-state/>),
+([Cloudflare Durable Object in-memory state documentation](https://developers.cloudflare.com/durable-objects/reference/in-memory-state/)),
 and Workers runtime replacement eventually terminates remaining requests in
 old processes after its grace period
-(<https://developers.cloudflare.com/workers/platform/limits/#duration>). An
+([Cloudflare Workers duration limits](https://developers.cloudflare.com/workers/platform/limits/#duration)). An
 interrupted settlement can therefore leave a ledger record whose transaction
 was already broadcast.
 
@@ -140,14 +143,14 @@ Retry `/settle` with the same `Idempotency-Key`; the claimant path observes
 the recorded transaction and reconciles it instead of rebroadcasting blindly.
 Signer nonce state is refreshed from chain state on the next operation.
 Durable Object SQL writes made through `transactionSync` commit or roll back
-as one transaction (<https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#transactionsync>).
+as one transaction ([Cloudflare Durable Object transactionSync documentation](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#transactionsync)).
 
 ## 6. Edition limits
 
 - Workers Free allows 10 ms CPU time and 50 subrequests per request; Workers
   Paid defaults to 30 seconds CPU time (configurable to 5 minutes) and
   10,000 subrequests per request
-  (<https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits>).
+  ([Cloudflare Workers account-plan limits](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits)).
 - Per-key rate budgets are exact inside an object but are per key and per
   network, because every network has its own object. Counters reset when the
   object is evicted, just as native in-process counters reset on restart.
@@ -179,7 +182,7 @@ CPU time per invocation from `wrangler tail` (`cpuTime`), two remote conformance
 payments):
 
 | Invocation | median | p90 | max |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | object `/settle` EVM | 12–13 ms | 13–14 ms | 18 ms |
 | object `/settle` SVM | 9–10 ms | 9–13 ms | 19 ms |
 | object `/verify` EVM | 5 ms | 5–6 ms | 8 ms |
