@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-UPSTREAM_COMMIT=ab40a491a32de8378f86017e680190c52ebb6bfb
+UPSTREAM_COMMIT=b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
 CACHE="${FACILITATOR_E2E_CACHE:-$HOME/.cache/facilitator-e2e}"
 UPSTREAM="$CACHE/upstream"
 LOG_DIR="${FACILITATOR_E2E_LOG_DIR:-$ROOT/target/e2e-upstream}"
