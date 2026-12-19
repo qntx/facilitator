@@ -37,6 +37,7 @@ mod tests {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let ledger = Arc::new(MemoryLedger::new(100, Arc::clone(&clock)));
         let mechanism = FakeMechanism::new(BTreeMap::from([
+            ("force-exit".to_owned(), script.clone()),
             ("grace-pending".to_owned(), script.clone()),
             ("life".to_owned(), script),
         ]))
@@ -135,6 +136,7 @@ mod tests {
         exit: tokio::task::JoinHandle<Exit>,
         signals: mpsc::Sender<Signal>,
         address: SocketAddr,
+        engine: Facilitator,
     }
 
     fn start(script: ChainScript, shutdown_grace: Duration) -> Running {
@@ -156,7 +158,7 @@ mod tests {
             metrics_app,
             api_listener,
             metrics_listener,
-            facilitator: engine,
+            facilitator: engine.clone(),
             ready,
             refresher,
             sweep: None,
@@ -167,6 +169,7 @@ mod tests {
             exit: tokio::spawn(facilitator::lifecycle::run(plan, receiver)),
             signals,
             address,
+            engine,
         }
     }
 
@@ -177,6 +180,16 @@ mod tests {
     fn payment_with_nonce(nonce: &str) -> Vec<u8> {
         serde_json::to_vec(&fake_request(nonce, UnixTime::from_secs(4_000_000_000)).unwrap())
             .unwrap()
+    }
+
+    async fn wait_for_settle_in_flight(engine: &Facilitator) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while engine.in_flight().settle == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn post(address: SocketAddr, path: &str, body: Vec<u8>) -> reqwest::Response {
@@ -273,7 +286,12 @@ mod tests {
     async fn second_signal_forces_immediate_exit() {
         let script = ChainScript::send(&vec![ObserveStep::NotYet; 1_000]);
         let running = start(script, Duration::from_secs(5));
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let settle = tokio::spawn(post(
+            running.address,
+            "/settle",
+            payment_with_nonce("force-exit"),
+        ));
+        wait_for_settle_in_flight(&running.engine).await;
         running.signals.send(Signal::Terminate).await.unwrap();
         running.signals.send(Signal::Interrupt).await.unwrap();
         let exit = tokio::time::timeout(Duration::from_millis(200), running.exit)
@@ -281,6 +299,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(exit, Exit::Forced);
+        drop(settle);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
