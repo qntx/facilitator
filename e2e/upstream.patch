@@ -1,5 +1,5 @@
 Upstream: https://github.com/x402-foundation/x402
-Commit: ab40a491a32de8378f86017e680190c52ebb6bfb
+Commit: b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
 
 Hunks:
 - exact EVM/SVM catalogs: register the rust facilitator and make USD-priced
@@ -12,10 +12,10 @@ Hunks:
 - env preflight: treat harness-injected network and RPC variables as assigned.
 
 diff --git a/e2e/config/mechanisms_evm.json b/e2e/config/mechanisms_evm.json
-index 710e74f5..5329fb6c 100644
+index 2a8282f7..be28234a 100644
 --- a/e2e/config/mechanisms_evm.json
 +++ b/e2e/config/mechanisms_evm.json
-@@ -254,10 +254,14 @@
+@@ -258,10 +258,14 @@
        "sdks": [
          "typescript",
          "go",
@@ -32,7 +32,7 @@ index 710e74f5..5329fb6c 100644
        },
        "extensions": [
          "bazaar"
-@@ -269,11 +273,15 @@
+@@ -273,11 +277,15 @@
        "sdks": [
          "typescript",
          "go",
@@ -50,7 +50,7 @@ index 710e74f5..5329fb6c 100644
        },
        "extensions": [
          "bazaar"
-@@ -285,7 +293,8 @@
+@@ -289,7 +297,8 @@
        "sdks": [
          "typescript",
          "go",
@@ -60,7 +60,7 @@ index 710e74f5..5329fb6c 100644
        ],
        "schemeOptions": {
          "permit2Direct": true
-@@ -293,6 +302,7 @@
+@@ -297,6 +306,7 @@
        "price": {
          "amount": "1000",
          "assetRef": "permit2",
@@ -68,7 +68,7 @@ index 710e74f5..5329fb6c 100644
          "permit2Domain": true
        },
        "extensions": [
-@@ -305,7 +315,8 @@
+@@ -309,7 +319,8 @@
        "sdks": [
          "typescript",
          "go",
@@ -78,7 +78,7 @@ index 710e74f5..5329fb6c 100644
        ],
        "paymentFlow": "upfront",
        "schemeOptions": {
-@@ -314,6 +325,7 @@
+@@ -318,6 +329,7 @@
        "price": {
          "amount": "1000",
          "assetRef": "permit2",
@@ -86,7 +86,7 @@ index 710e74f5..5329fb6c 100644
          "permit2Domain": true
        },
        "extensions": [
-@@ -326,13 +338,16 @@
+@@ -330,13 +342,16 @@
        "sdks": [
          "typescript",
          "go",
@@ -105,7 +105,7 @@ index 710e74f5..5329fb6c 100644
          "declareAssetTransferMethod": true
        },
        "extensions": [
-@@ -346,14 +361,16 @@
+@@ -350,14 +365,16 @@
        "sdks": [
          "typescript",
          "go",
@@ -125,10 +125,10 @@ index 710e74f5..5329fb6c 100644
        "extensions": [
          "bazaar",
 diff --git a/e2e/config/mechanisms_svm.json b/e2e/config/mechanisms_svm.json
-index fdbd8d19..3e43aefb 100644
+index b5c0c532..de624be9 100644
 --- a/e2e/config/mechanisms_svm.json
 +++ b/e2e/config/mechanisms_svm.json
-@@ -47,14 +47,14 @@
+@@ -51,14 +51,14 @@
    "routes": {
      "/exact/svm": {
        "scheme": "exact",
@@ -146,8 +146,8 @@ index fdbd8d19..3e43aefb 100644
 +      "price": { "amount": "1000", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "assetEnv": "SVM_ASSET" },
        "extensions": ["bazaar"],
        "requirementsExtra": {
-         "splits": [{ "payTo": "4AdS22kC7xzb4bcqg9JATuCfAMNcQYcZa1u5eWzs6cSJ", "amount": "100", "ataCreationRequired": true }]
-@@ -62,9 +62,9 @@
+         "splits": [{ "payTo": "4AdS22kC7xzb4bcqg9JATuCfAMNcQYcZa1u5eWzs6cSJ", "amount": "100" }]
+@@ -66,9 +66,9 @@
      },
      "/exact/svm/upfront": {
        "scheme": "exact",
@@ -218,7 +218,7 @@ index 94ecd1b7..23e06694 100755
  if [ "$INCLUDE_LEGACY" = true ]; then
    process_role_v2 "legacy/servers" "legacy-server"
 diff --git a/e2e/src/component.ts b/e2e/src/component.ts
-index 6118f461..d8a6768a 100644
+index 29ff5136..1bf73f6c 100644
 --- a/e2e/src/component.ts
 +++ b/e2e/src/component.ts
 @@ -13,7 +13,7 @@ const SKIP_COMPONENT_DIRS = new Set([
@@ -303,10 +303,10 @@ index becc4e5b..cc308763 100644
    };
  }
 diff --git a/e2e/test.ts b/e2e/test.ts
-index 13b7bbcd..bd635d25 100644
+index 93390d99..07186b3d 100644
 --- a/e2e/test.ts
 +++ b/e2e/test.ts
-@@ -1305,7 +1305,17 @@ async function runTest() {
+@@ -1306,7 +1306,17 @@ async function runTest() {
    }
  
    let testResults: DetailedTestResult[] = [];

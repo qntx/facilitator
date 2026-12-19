@@ -1,7 +1,7 @@
 # Upstream x402 e2e matrix
 
 This directory runs the upstream x402 end-to-end harness, pinned to
-`x402-foundation/x402` commit `ab40a491a32de8378f86017e680190c52ebb6bfb`,
+`x402-foundation/x402` commit `b2028c6ab75149c8baaf6bcb9195bbd74452bcdf`,
 against this repository's `facilitator` binary. The upstream checkout itself is
 not vendored. `upstream.sh` keeps a mutable cache checkout in
 `${FACILITATOR_E2E_CACHE:-~/.cache/facilitator-e2e}`, applies `upstream.patch`,
@@ -156,8 +156,10 @@ row for a Python or TypeScript server is refused by that server with
 `split_count_exceeded: 1 splits, facilitator accepts 0`; clients then observe
 HTTP 500 or the missing settlement header. Every non-split SVM row for a
 Python or TypeScript server is rejected client-side as an unsupported local
-CAIP-2 network; the Go clients print only `{"success":false}`, but their SDK
-source path performs the same network validation before payload construction.
+CAIP-2 network: Go clients emit
+`invalid_exact_solana_client_unsupported_network`, and the TypeScript and
+Python SDK source paths perform the same network validation before payload
+construction.
 
 The upstream clients' hard-coded network list means this matrix cannot exercise
 the product's SVM verify/settle path on local chains: a local validator's
@@ -171,7 +173,7 @@ matrix can cover its SVM path only on public devnet with funded keys, which is
 outside this lane.
 
 Upstream false passes are a harness defect, not product evidence.
-`e2e/src/proxy-base.ts` L164-190 treats exit code 0 plus any JSON line as
+`e2e/src/proxy-base.ts` L173-196 treats exit code 0 plus any JSON line as
 process success, `e2e/src/clients/generic-client.ts` L62-69 forwards that
 without reading the JSON's own `success`, and `e2e/test.ts` L1701 uses only
 the outer process result. Consequently a client printing

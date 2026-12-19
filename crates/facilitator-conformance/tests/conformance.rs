@@ -1098,6 +1098,98 @@ SVM_RPC_URL_2={}
             && merchant_after - merchant_before == AMOUNT,
     );
 
+    let underfunded_payment = smoke_payment(&chain).await;
+    let underfunded_body = serde_json::to_vec(&underfunded_payment).unwrap();
+    let underfunded_verify = post_json(
+        &client,
+        "/verify",
+        underfunded_body.clone(),
+        Some(TOKEN),
+        &next_ip(),
+        None,
+    )
+    .await;
+    let underfunded_verify_json: Value = underfunded_verify.json().await.unwrap();
+    let underfunded_nonce_before = hex_u64(
+        &rpc(
+            &chain.url,
+            "eth_getTransactionCount",
+            json!([address(1).to_string(), "pending"]),
+        )
+        .await,
+    );
+    set_balance(&chain.url, address(1), 0).await;
+    let rejected = post_json(
+        &client,
+        "/settle",
+        underfunded_body.clone(),
+        Some(TOKEN),
+        &next_ip(),
+        None,
+    )
+    .await;
+    let rejected_status = rejected.status();
+    let rejected_json: Value = rejected.json().await.unwrap();
+    let nonce_after_rejection = hex_u64(
+        &rpc(
+            &chain.url,
+            "eth_getTransactionCount",
+            json!([address(1).to_string(), "pending"]),
+        )
+        .await,
+    );
+    set_balance(&chain.url, address(1), 100_000_000_000_000_000_000).await;
+    let retried = post_json(
+        &client,
+        "/settle",
+        underfunded_body,
+        Some(TOKEN),
+        &next_ip(),
+        None,
+    )
+    .await;
+    let retried_status = retried.status();
+    let retried_json: Value = retried.json().await.unwrap();
+    let retried_tx = retried_json
+        .get("transaction")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let retried_nonce = if retried_tx.is_empty() {
+        None
+    } else {
+        rpc(&chain.url, "eth_getTransactionByHash", json!([retried_tx]))
+            .await
+            .get("nonce")
+            .map(hex_u64)
+    };
+    let rejected_fields = rejected_json.as_object().unwrap();
+    let expected_rejected_fields = ["success", "errorReason", "payer", "transaction", "network"];
+    result(
+        &mut table,
+        "case15_evm_facilitator_insufficient_balance",
+        underfunded_verify_json
+            .get("isValid")
+            .and_then(Value::as_bool)
+            == Some(true)
+            && rejected_status == 200
+            && rejected_fields.len() == expected_rejected_fields.len()
+            && expected_rejected_fields
+                .iter()
+                .all(|field| rejected_fields.contains_key(*field))
+            && rejected_json.get("success").and_then(Value::as_bool) == Some(false)
+            && rejected_json.get("errorReason").and_then(Value::as_str)
+                == Some("invalid_exact_evm_facilitator_insufficient_balance")
+            && rejected_json.get("payer").and_then(Value::as_str)
+                == Some(chain.buyer_address.to_string().as_str())
+            && rejected_json.get("transaction").and_then(Value::as_str) == Some("")
+            && rejected_json.get("network").and_then(Value::as_str) == Some("eip155:31337")
+            && nonce_after_rejection == underfunded_nonce_before
+            && retried_status == 200
+            && retried_json.get("success").and_then(Value::as_bool) == Some(true)
+            && retried_nonce == Some(underfunded_nonce_before),
+    );
+
     // 12: SVM verify, settle, duplicate and idempotent replay.
     let svm_payments = svm_fixture::SvmPayments::new(&svm_chain, &api_base()).await;
     let svm_merchant_before = svm_chain.token_balance(&svm_chain.merchant_ata);
