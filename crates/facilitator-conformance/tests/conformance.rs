@@ -1110,7 +1110,7 @@ SVM_RPC_URL_2={}
     )
     .await;
     let underfunded_verify_json: Value = underfunded_verify.json().await.unwrap();
-    let nonce_before = hex_u64(
+    let underfunded_nonce_before = hex_u64(
         &rpc(
             &chain.url,
             "eth_getTransactionCount",
@@ -1184,10 +1184,10 @@ SVM_RPC_URL_2={}
                 == Some(chain.buyer_address.to_string().as_str())
             && rejected_json.get("transaction").and_then(Value::as_str) == Some("")
             && rejected_json.get("network").and_then(Value::as_str) == Some("eip155:31337")
-            && nonce_after_rejection == nonce_before
+            && nonce_after_rejection == underfunded_nonce_before
             && retried_status == 200
             && retried_json.get("success").and_then(Value::as_bool) == Some(true)
-            && retried_nonce == Some(nonce_before),
+            && retried_nonce == Some(underfunded_nonce_before),
     );
 
     // 12: SVM verify, settle, duplicate and idempotent replay.
