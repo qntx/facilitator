@@ -48,6 +48,16 @@ jobs:
       package-check: false
       each-feature: true
 
+  conformance:
+    uses: qntx/workflows/.github/workflows/ci-conformance.yml@735699cf6f3b4c95cd47068a17ae4e3d13e71a6d # v4.1.1
+    permissions:
+      contents: read
+    with:
+      languages: rust
+      license-policy: rust-dual
+      release-kinds: binary,container
+      strictness: enforce
+
   toolchain:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -389,7 +399,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [taplo, ci, wasm32, toolchain, nightly-lint, checks, evm-chain, conformance-native, conformance-worker, svm-chain, container]
+    needs: [taplo, ci, conformance, wasm32, toolchain, nightly-lint, checks, evm-chain, conformance-native, conformance-worker, svm-chain, container]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
