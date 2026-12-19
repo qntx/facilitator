@@ -1693,7 +1693,7 @@ dependencies = [
  "facilitator-core",
  "governor",
  "hex",
- "metrics 0.24.6",
+ "metrics",
  "metrics-exporter-prometheus",
  "r402",
  "r402-ledger-sql",
@@ -1738,7 +1738,7 @@ dependencies = [
  "bs58",
  "futures-util",
  "hex",
- "metrics 0.24.6",
+ "metrics",
  "r402",
  "r402-ledger-sql",
  "serde",
@@ -1770,7 +1770,7 @@ dependencies = [
  "governor",
  "http",
  "js-sys",
- "metrics 0.24.6",
+ "metrics",
  "proptest",
  "r402",
  "r402-ledger-sql",
@@ -2891,16 +2891,6 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "metrics"
-version = "0.24.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
-dependencies = [
- "portable-atomic",
- "rapidhash",
-]
-
-[[package]]
-name = "metrics"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
@@ -2918,7 +2908,7 @@ dependencies = [
  "base64",
  "evmap",
  "indexmap 2.14.2",
- "metrics 0.25.1",
+ "metrics",
  "metrics-util",
  "quanta",
  "thiserror",
@@ -2933,7 +2923,7 @@ dependencies = [
  "crossbeam-utils",
  "hashbrown 0.17.2",
  "loom",
- "metrics 0.25.1",
+ "metrics",
  "quanta",
  "rand 0.10.4",
  "rand_xoshiro",
