@@ -19,7 +19,7 @@ terms.
 
 | Tool | Notes |
 | --- | --- |
-| Rust | The pinned toolchain (`rust-toolchain.toml`, 1.100) plus `.github/nightly-toolchain` for rustfmt, clippy and rustdoc JSON |
+| Rust | The pinned toolchain (`rust-toolchain.toml`, 1.100.1) plus `.github/nightly-toolchain` for rustfmt, clippy and rustdoc JSON |
 | `cargo-deny` | License, ban, and advisory checks |
 | `cargo-hack` | Feature-matrix check (`just features`) |
 | `just` | Task runner (`Justfile`) |

@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 
-# Base tags re-checked with docker buildx imagetools inspect on 2026-12-08:
-# docker.io/library/rust:1.100-slim-bookworm (Rust 1.100, matching rust-toolchain.toml)
+# Base tags re-checked with docker buildx imagetools inspect on 2026-12-19:
+# docker.io/library/rust:1.100.1-slim-bookworm (Rust 1.100.1, matching rust-toolchain.toml)
 # gcr.io/distroless/cc-debian12:nonroot (glibc 2.36, CA certificates, no shell)
-ARG RUST_IMAGE=docker.io/library/rust:1.100-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
+ARG RUST_IMAGE=docker.io/library/rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
 FROM ${RUST_IMAGE} AS builder
