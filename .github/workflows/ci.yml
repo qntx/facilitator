@@ -1,56 +1,404 @@
 name: CI
 
+# The full local gate from CONTRIBUTING.md. Pull requests run it on their
+# merge ref, the merge queue runs it on the exact commit that lands, a
+# push runs it again, and a workflow_call runs it from another workflow.
+# Branch protection requires the single `gate` job, which fails unless
+# every other job succeeded.
+#
+# This product adds no decoder, so there is no fuzz job here (unlike the
+# r402 CI it is modelled on). The wasm job proves the portable crates.
+
 on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-  pull_request:
+  workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: ci-${{ github.repository }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  taplo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npx --yes @taplo/cli@0.7.0 fmt --check
+
   ci:
-    uses: qntx/workflows/.github/workflows/ci-rust.yml@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
+    uses: qntx/workflows/.github/workflows/ci-rust.yml@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
     permissions:
       contents: read
     with:
       deny: true
-      features: --features evm,svm,telemetry,metrics
-      timeout-minutes: 60
+      doc: true
+      # cargo publish --dry-run cannot accept the r402 git dependency of
+      # the cutover state; the cutover PR re-enables package-check.
+      package-check: false
+      each-feature: true
 
-  ci-families:
+  toolchain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      nightly: ${{ steps.pin.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: echo "nightly=$(cat .github/nightly-toolchain)" >> "$GITHUB_OUTPUT"
+
+  wasm32:
+    name: wasm32 build, clippy and deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: wasm32
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker
+      - run: cargo clippy --target wasm32-unknown-unknown -p facilitator-core -p facilitator-worker -- -D warnings
+      # The native graph is checked by the ci job; this checks the wasm graph.
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+          arguments: --target wasm32-unknown-unknown
+
+  nightly-lint:
+    name: nightly fmt and clippy
+    needs: toolchain
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      NIGHTLY: ${{ needs.toolchain.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly rustfmt and clippy
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: nightly-${{ needs.toolchain.outputs.nightly }}
+      # group_imports and other rustfmt.toml options are nightly-only:
+      # the pinned toolchain in the ci job silently skips them.
+      - run: cargo +"$NIGHTLY" fmt --all -- --check
+      - run: cargo +"$NIGHTLY" clippy --workspace --all-targets --all-features -- -D warnings
+
+  checks:
+    name: readme, census, public API
+    needs: toolchain
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      NIGHTLY: ${{ needs.toolchain.outputs.nightly }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: checks
+      - run: python3 tools/readme.py --check
+      - name: Install the pinned nightly for the census clippy run
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component clippy
+      - run: python3 tools/census.py
+      - run: python3 tools/public-api.py --check
+
+  evm-chain:
+    name: EVM process chain tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: evm-chain
+      - name: Run the EVM process tests
+        env:
+          FACILITATOR_REQUIRE_CHAINS: "1"
+        run: cargo test -p facilitator --all-features --test process_evm -- --nocapture
+
+  conformance-native:
+    name: native black-box conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: conformance-native
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run native conformance
+        env:
+          FACILITATOR_SOLANA_TEST_VALIDATOR: /tmp/agave/solana-release/bin/solana-test-validator
+        run: crates/facilitator-conformance/run.sh native
+
+  conformance-worker:
+    name: Workers black-box conformance and ledger contract
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
-    env:
-      CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install protobuf compiler
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
-          protoc --version
-          test -f /usr/include/google/protobuf/wrappers.proto
-
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          toolchain: stable
-          components: clippy
+          node-version: "22"
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: conformance-worker
+      - name: Install the wasm32 target and worker-build
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install worker-build --version 0.9.0 --locked
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run Workers conformance
+        env:
+          FACILITATOR_SOLANA_TEST_VALIDATOR: /tmp/agave/solana-release/bin/solana-test-validator
+        run: crates/facilitator-conformance/run.sh worker
+      - run: crates/facilitator-conformance/ledger-contract.sh target/ledger-contract-ci
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+  svm-chain:
+    name: SVM process chain tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: svm-chain
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run the SVM process tests
+        env:
+          FACILITATOR_REQUIRE_CHAINS: "1"
+          FACILITATOR_SOLANA_TEST_VALIDATOR: /tmp/agave/solana-release/bin/solana-test-validator
+        run: cargo test -p facilitator --all-features --test process_svm -- --nocapture
 
-      - name: Clippy families
-        run: cargo clippy --workspace --all-targets --locked --features near,xrpl,hedera,avm,aptos,keeta,tvm,stellar,concordium,experimental-tron -- -D warnings
+  container:
+    name: deployment container and systemd tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: container
+      - name: Build the deployment image
+        run: |
+          epoch=$(git log -1 --format=%ct)
+          created=$(date -u -d "@${epoch}" +%Y-%m-%dT%H:%M:%SZ)
+          docker buildx build --load -f deploy/Dockerfile -t facilitator:ci --build-arg SOURCE_DATE_EPOCH="$epoch" --build-arg IMAGE_CREATED="$created" --build-arg IMAGE_REVISION="$GITHUB_SHA" --build-arg IMAGE_VERSION=ci .
+      - name: Run the container process tests
+        env:
+          FACILITATOR_REQUIRE_CHAINS: "1"
+          FACILITATOR_CONTAINER_IMAGE: facilitator:ci
+        run: cargo test -p facilitator --all-features --test container -- --nocapture
+      - name: Verify and run the systemd unit
+        run: |
+          set -euxo pipefail
+          cid=$(docker create facilitator:ci)
+          docker cp "$cid:/usr/local/bin/facilitator" /tmp/facilitator
+          docker rm "$cid"
+          sudo install -m 0755 /tmp/facilitator /usr/local/bin/facilitator
+          sudo install -m 0644 deploy/facilitator.service /etc/systemd/system/facilitator.service
+          sudo install -d -m 0700 /etc/facilitator/credentials
+          printf '%s' 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80' | sudo tee /etc/facilitator/credentials/evm-signer.key >/dev/null
+          printf '%s' 'http://127.0.0.1:18656' | sudo tee /etc/facilitator/credentials/evm-rpc-url >/dev/null
+          sudo chmod 0400 /etc/facilitator/credentials/evm-signer.key /etc/facilitator/credentials/evm-rpc-url
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          text = Path('deploy/facilitator.toml').read_text()
+          text = text.replace('/run/secrets/evm-signer.key', '/run/credentials/facilitator.service/evm-signer.key')
+          text = text.replace('/run/secrets/evm-rpc-url', '/run/credentials/facilitator.service/evm-rpc-url')
+          Path('/tmp/facilitator-systemd.toml').write_text(text)
+          PYCONFIG
+          sudo install -m 0644 /tmp/facilitator-systemd.toml /etc/facilitator/facilitator.toml
+          anvil --host 127.0.0.1 --port 18656 --chain-id 31337 --silent >/tmp/facilitator-anvil.log 2>&1 &
+          echo $! >/tmp/facilitator-anvil.pid
+          trap 'sudo systemctl stop facilitator 2>/dev/null || true; kill $(cat /tmp/facilitator-anvil.pid) 2>/dev/null || true' EXIT
+          for _ in $(seq 1 100); do
+            if curl -fsS -X POST -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:18656 >/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          sudo systemctl daemon-reload
+          sudo systemd-analyze verify /etc/systemd/system/facilitator.service
+          if systemd-analyze security --help 2>&1 | grep -q -- '--offline'; then
+            systemd-analyze security --offline=yes /etc/systemd/system/facilitator.service
+          else
+            systemd-analyze security facilitator.service
+          fi
+          print_systemd_diagnostics() {
+            sudo systemctl status facilitator --no-pager -l || true
+            sudo journalctl -u facilitator --no-pager -o cat -n 200 || true
+          }
+          sudo systemctl start facilitator
+          healthy=false
+          for _ in $(seq 1 100); do
+            if curl -fsS http://127.0.0.1:8402/healthz >/dev/null; then
+              healthy=true
+              break
+            fi
+            if systemctl is-failed --quiet facilitator; then
+              echo "facilitator entered the systemd failed state before becoming healthy"
+              break
+            fi
+            sleep 0.1
+          done
+          if [ "$healthy" != true ]; then
+            print_systemd_diagnostics
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:8402/healthz
+          if ! sudo systemctl stop facilitator; then
+            print_systemd_diagnostics
+            exit 1
+          fi
+          status=$(systemctl show -p ExecMainStatus --value facilitator)
+          echo "systemd ExecMainStatus=$status"
+          if [ "$status" != 0 ]; then
+            print_systemd_diagnostics
+            exit 1
+          fi
 
-      - name: Test families
-        run: cargo test --workspace --locked --verbose --features near,xrpl,hedera,avm,aptos,keeta,tvm,stellar,concordium,experimental-tron
+  upstream-e2e:
+    name: upstream x402 e2e
+    # Not required by gate: this job depends on an external repository checkout
+    # and the upstream harness's stability. After 10 consecutive green runs the
+    # repository owner may add it to gate.needs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+      - name: Enable corepack for the upstream-pinned pnpm
+        run: corepack enable
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: upstream-e2e
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/facilitator-e2e/upstream
+            ~/.cache/facilitator-e2e/pnpm-store
+            ~/.cache/facilitator-e2e/go-build
+            ~/.cache/facilitator-e2e/go-mod
+          key: upstream-e2e-b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
+      - name: Download and verify the pinned Agave release
+        run: |
+          curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
+          echo "165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  /tmp/solana-release.tar.bz2" | sha256sum -c -
+          mkdir -p /tmp/agave
+          tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
+      - name: Run the upstream e2e matrix
+        env:
+          FACILITATOR_E2E_LANGUAGES: typescript,go
+        run: |
+          mkdir -p target
+          bash e2e/upstream.sh 2>&1 | tee target/upstream-e2e-driver.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: upstream-e2e-logs
+          path: |
+            target/upstream-e2e-driver.log
+            target/e2e-upstream/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  gate:
+    if: always()
+    needs: [taplo, ci, wasm32, toolchain, nightly-lint, checks, evm-chain, conformance-native, conformance-worker, svm-chain, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every gate job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done

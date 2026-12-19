@@ -1,0 +1,55 @@
+[Unit]
+Description=x402 facilitator
+Documentation=https://github.com/qntx/facilitator
+After=network-online.target
+Wants=network-online.target
+# A configuration error exits 1 immediately; three starts per minute bound
+# that failure loop instead of restarting forever.
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/facilitator serve --config /etc/facilitator/facilitator.toml
+DynamicUser=yes
+StateDirectory=facilitator
+StateDirectoryMode=0700
+LoadCredential=evm-signer.key:/etc/facilitator/credentials/evm-signer.key
+LoadCredential=evm-rpc-url:/etc/facilitator/credentials/evm-rpc-url
+Environment=RUST_LOG=info
+KillSignal=SIGTERM
+# Must exceed settle.shutdown_grace + server.request_timeout so SIGKILL
+# cannot precede a clean drain of in-flight settlements and listeners.
+TimeoutStopSec=60
+SendSIGKILL=yes
+Restart=on-failure
+RestartSec=5s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,32 @@
+{
+  "name": "rust",
+  "type": "facilitator",
+  "language": "rust",
+  "x402Versions": [2],
+  "protocolFamilies": ["evm", "svm"],
+  "schemes": ["exact"],
+  "evm": {
+    "assetTransferMethods": ["eip3009", "permit2"]
+  },
+  "endpoints": [
+    {
+      "path": "/healthz",
+      "method": "GET",
+      "description": "Facilitator liveness endpoint",
+      "health": true
+    }
+  ],
+  "environment": {
+    "required": [
+      "PORT",
+      "FACILITATOR_BIN",
+      "EVM_NETWORK",
+      "EVM_RPC_URL",
+      "SVM_NETWORK",
+      "SVM_RPC_URL",
+      "FACILITATOR_EVM_PRIVATE_KEY",
+      "FACILITATOR_SVM_PRIVATE_KEY"
+    ],
+    "optional": []
+  }
+}

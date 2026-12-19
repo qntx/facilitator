@@ -1,59 +1,66 @@
-# Facilitator behind optional Caddy TLS. No Watchtower, no fctl.
-# One replica: SettlementCache is in-memory. Do not --scale.
-#
-#   docker compose -f deploy/compose.yaml up
-#   docker compose -f deploy/compose.yaml --profile tls up
-#
-# Distroless image has no curl; no HEALTHCHECK. Probe HTTP /healthz /readyz.
-# GHCR is linux/amd64. Host config file-mount must be readable by uid 65532.
-# FACILITATOR_API_TOKEN is required: in-container listen is 0.0.0.0.
-
 services:
   facilitator:
+    image: ${FACILITATOR_IMAGE:-facilitator:local}
     build:
       context: ..
-      dockerfile: Dockerfile
-    image: ghcr.io/qntx/facilitator:0.8.0
-    platform: linux/amd64
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8080:8080"
-      - "127.0.0.1:9090:9090"
-    environment:
-      FACILITATOR_HTTP_LISTEN: "0.0.0.0:8080"
-      FACILITATOR_HTTP_METRICS_LISTEN: "0.0.0.0:9090"
-      FACILITATOR_EVM_KEY: ${FACILITATOR_EVM_KEY}
-      FACILITATOR_API_TOKEN: ${FACILITATOR_API_TOKEN}
+      dockerfile: deploy/Dockerfile
+      args:
+        SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH:-0}
+        IMAGE_CREATED: ${IMAGE_CREATED:-1970-01-01T00:00:00Z}
+        IMAGE_REVISION: ${IMAGE_REVISION:-unknown}
+        IMAGE_VERSION: ${IMAGE_VERSION:-dev}
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     volumes:
-      - ${FACILITATOR_CONFIG:-../config.example.toml}:/etc/facilitator/config.toml:ro
-    stop_grace_period: 35s
-    mem_limit: 512m
-    logging:
-      driver: json-file
-      options:
-        max-size: "50m"
-        max-file: "5"
+      - ledger:/var/lib/facilitator
+      - ./facilitator.toml:/etc/facilitator/facilitator.toml:ro
+    secrets:
+      # Compose file secrets are bind mounts of the host files. Prepare each
+      # host file as 0400 owned by uid/gid 65532 so the product can read it.
+      - source: evm-signer-key
+        target: evm-signer.key
+      - source: evm-rpc-url
+        target: evm-rpc-url
+    # Must exceed settle.shutdown_grace + server.request_timeout (25s + 30s
+    # in deploy/facilitator.toml) so SIGKILL cannot precede a clean drain.
+    stop_grace_period: 60s
+    restart: unless-stopped
+    # Metrics are exposed to the host loopback only. The x402 API has no
+    # published port; only Caddy may reach it on the compose network.
+    ports:
+      - "127.0.0.1:${FACILITATOR_METRICS_PORT:-9402}:9402"
 
   caddy:
-    profiles: ["tls"]
-    image: caddy:2
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+    image: docker.io/library/caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     volumes:
+      - caddy-data:/data
+      - caddy-config:/config
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - facilitator
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    environment:
+      FACILITATOR_DOMAIN: ${FACILITATOR_DOMAIN:-facilitator.example.com}
+      FACILITATOR_TLS_DIRECTIVE: ${FACILITATOR_TLS_DIRECTIVE:-}
+      FACILITATOR_HEALTH_INTERVAL: ${FACILITATOR_HEALTH_INTERVAL:-5s}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    depends_on: [facilitator]
+    restart: unless-stopped
 
 volumes:
-  caddy_data:
-  caddy_config:
+  ledger:
+  caddy-data:
+  caddy-config:
+
+secrets:
+  evm-signer-key:
+    file: ./secrets/evm-signer.key
+  evm-rpc-url:
+    file: ./secrets/evm-rpc-url

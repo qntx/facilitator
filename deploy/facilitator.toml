@@ -1,0 +1,63 @@
+# Example configuration for deploy/compose.yaml. Replace the auth digest,
+# signer secret and RPC URL before any real deployment.
+
+[server]
+# The image sets FACILITATOR_LISTEN and FACILITATOR_METRICS_LISTEN to the
+# container-facing 0.0.0.0 addresses; these values are the local fallback.
+listen          = "127.0.0.1:8402"
+metrics_listen  = "127.0.0.1:9402"
+request_timeout = "30s"
+
+[settle]
+timeout         = "20s"
+backoff_initial = "500ms"
+backoff_max     = "4s"
+max_in_flight   = 256
+shutdown_grace  = "25s"
+
+[ledger]
+backend      = "sqlite"
+path         = "/var/lib/facilitator/ledger.db"
+capacity     = 100000
+busy_timeout = "2s"
+
+[auth]
+required        = true
+allow_anonymous = false
+
+[[auth.key]]
+id = "compose-seller"
+# Digest of the literal demonstration token `compose-test-token`; replace it.
+sha256   = "f3e62ae3b2f197b94f0be92025bf36ced1fd195308dc64c4030d64d2cdf9bd4e"
+networks = ["eip155:31337"]
+rate     = 600
+enabled  = true
+
+[limits]
+ip_rate      = 1200
+ip_prefix_v4 = 32
+ip_prefix_v6 = 64
+max_clients  = 65536
+# Caddy appends the immediate client address to X-Forwarded-For. One hop means
+# the rightmost forwarded address is the address Caddy saw; add one for every
+# additional trusted proxy deployed in front of Caddy.
+trusted_proxy_hops = 1
+
+[signer.evm-hot]
+kind = "file"
+path = "/run/secrets/evm-signer.key"
+
+[[network]]
+id          = "eip155:31337"
+schemes     = ["exact"]
+signers     = ["evm-hot"]
+rpc         = [{ url_file = "/run/secrets/evm-rpc-url" }]
+rpc_timeout = "2s"
+
+[network.evm]
+confirmations            = 1
+legacy                   = false
+max_fee_per_gas          = "100000000000"
+max_priority_fee_per_gas = "2000000000"
+gas_cap                  = 2000000
+min_native_balance       = "1"
