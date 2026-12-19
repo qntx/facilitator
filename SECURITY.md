@@ -5,8 +5,9 @@
 The 1.0 line is developed on `main` as `1.0.0-alpha.N` pre-releases, and
 pull requests target `main`; only the latest pre-release receives security
 fixes until `1.0.0`, which is a release from `main`. The legacy 0.x line is
-archived at `archive/legacy-main`, unmaintained, and receives no fixes; the
-old tree stays reachable at tag `v0.8.0` for archaeology only.
+archived at `archive/legacy-main`, unmaintained, and receives no fixes.
+`next` is kept at its pre-cutover tip (`50f9dca`) and receives no new work;
+the old tree stays reachable at tag `v0.8.0` for archaeology only.
 
 ## Reporting a vulnerability
 

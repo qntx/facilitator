@@ -10,7 +10,8 @@ and lifecycle — nothing else.
 `main` is the 1.0 development line and pull requests target it. The
 version line continues as `1.0.0-alpha.N`; `1.0.0` is a release from
 `main`. The legacy 0.x line is archived at `archive/legacy-main` and is
-unmaintained; the old tree stays reachable at tag `v0.8.0`.
+unmaintained. `next` is kept at its pre-cutover tip (`50f9dca`) and
+receives no new work; the old tree stays reachable at tag `v0.8.0`.
 
 ## Quick start
 
