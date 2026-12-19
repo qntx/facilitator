@@ -26,6 +26,7 @@ confidence-threshold   = 0.93
 [bans]
 multiple-versions = "warn"
 wildcards         = "deny"
+highlight         = "all"
 # r402 and r402-testkit are git dependencies without a version key, which
 # cargo-deny reports as wildcards; allow-wildcard-paths permits them only
 # because this crate is `publish = false`. Registry wildcards stay denied.

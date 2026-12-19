@@ -1,0 +1,16 @@
+---
+title: Configuration
+description: Configuration file examples, schema documentation, validation rules, and secret sources.
+---
+
+## File shape
+
+One TOML file controls the facilitator. `config/local-evm.toml` is a complete
+local EVM example; `config/local-svm.toml` and `config/production.toml` show
+the Solana and dual-network shapes.
+
+## Schema and validation
+
+The typed schema, cross-field validation rules, secret-source rules and exact
+validation errors are documented in the crate documentation
+(`cargo doc -p facilitator`) and enforced by `facilitator check`.
