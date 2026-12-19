@@ -2,6 +2,7 @@
 # Dependabot proposes it (the repository's supply-chain rule); security
 # updates are not delayed. A maintainer reviews each Dependabot pull
 # request (changelog read) and adds it to the merge queue manually.
+# Cargo, Docker images below deploy/, and GitHub Actions are covered.
 
 version: 2
 updates:
@@ -11,9 +12,29 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "docker"
+    directory: "/deploy"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
