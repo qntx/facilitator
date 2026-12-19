@@ -31,7 +31,7 @@ toml                        = { version = "1.2.3", features = ["parse", "serde"]
 clap                        = { version = "4.6.10", features = ["derive", "std", "help", "usage", "error-context"] }
 governor                    = { version = "0.10.4" }
 metrics                     = { version = "0.24.6" }
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 tracing                     = { version = "0.1.44" }
 tracing-subscriber          = { version = "0.3.23", features = ["fmt", "json", "env-filter"] }
 zeroize                     = { version = "1.9.2", features = ["zeroize_derive"] }
