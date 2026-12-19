@@ -359,6 +359,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
       - name: Enable corepack for the upstream-pinned pnpm
         run: corepack enable
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
@@ -374,7 +378,11 @@ jobs:
             ~/.cache/facilitator-e2e/pnpm-store
             ~/.cache/facilitator-e2e/go-build
             ~/.cache/facilitator-e2e/go-mod
-          key: upstream-e2e-b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
+            ~/.cache/facilitator-e2e/uv
+            ~/.cache/facilitator-e2e/uv-tools
+            ~/.cache/facilitator-e2e/uv-python
+            ~/.cache/facilitator-e2e/bin
+          key: upstream-e2e-python-b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
       - name: Download and verify the pinned Agave release
         run: |
           curl -fL https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o /tmp/solana-release.tar.bz2
@@ -383,7 +391,7 @@ jobs:
           tar -xjf /tmp/solana-release.tar.bz2 -C /tmp/agave
       - name: Run the upstream e2e matrix
         env:
-          FACILITATOR_E2E_LANGUAGES: typescript,go
+          FACILITATOR_E2E_LANGUAGES: typescript,go,python
         run: |
           mkdir -p target
           bash e2e/upstream.sh 2>&1 | tee target/upstream-e2e-driver.log
