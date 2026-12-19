@@ -1,8 +1,12 @@
 # syntax=docker/dockerfile:1
 
-# Base tags re-checked with docker buildx imagetools inspect on 2026-12-19:
-# docker.io/library/rust:1.100.1-slim-bookworm (Rust 1.100.1, matching rust-toolchain.toml)
-# gcr.io/distroless/cc-debian12:nonroot (glibc 2.36, CA certificates, no shell)
+# Base images are pinned by digest. Checked on 2026-12-19 with docker buildx
+# imagetools inspect; docker-library/repo-info tracks the Docker Hub Rust tag history:
+# docker.io/library/rust:1.100.1-slim-bookworm index e7e97f5b (created 2026-11-30,
+# RUST_VERSION=1.100.1, matching rust-toolchain.toml) is the newest index of the tag
+# outside the 7-day cooldown; newer rebuilds are adopted after the cooldown.
+# gcr.io/distroless/cc-debian12:nonroot still resolves to the pinned digest
+# (glibc 2.36, CA certificates, no shell).
 ARG RUST_IMAGE=docker.io/library/rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
