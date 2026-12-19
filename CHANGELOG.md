@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to `facilitator` are documented in this file.
+
+The format is based on [Keep a Changelog]; this project follows
+[Semantic Versioning].
+
+[Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
+[Semantic Versioning]: https://semver.org/spec/v2.0.0.html
+
+## [Unreleased]
+
+### Changed
+
+- `main` is the 1.0 development line and pull requests target it. The
+  version line continues as `1.0.0-alpha.N`; `1.0.0` is a release from
+  `main`. The legacy 0.x line is archived at `archive/legacy-main` and
+  unmaintained.

@@ -7,9 +7,10 @@ JSON logs. The x402 protocol comes from r402; this product adds
 configuration, secrets, wiring, auth, limits, readiness, metrics, logs
 and lifecycle — nothing else.
 
-This branch, `next`, is the 1.0 rewrite. The 0.8 tree on `main` is
-end-of-life and is removed here; the old tree stays reachable at tag
-`v0.8.0`.
+`main` is the 1.0 development line and pull requests target it. The
+version line continues as `1.0.0-alpha.N`; `1.0.0` is a release from
+`main`. The legacy 0.x line is archived at `archive/legacy-main` and is
+unmaintained; the old tree stays reachable at tag `v0.8.0`.
 
 ## Quick start
 

@@ -79,4 +79,6 @@ r402 and is fuzzed there.
 
 Conventional Commits in English: `<type>(<scope>): <subject>`, subject
 in the imperative, 50 characters or less, details in the body at 72
-characters per line. Never `--no-verify`. Pull requests target `next`.
+characters per line. Never `--no-verify`. Pull requests target `main`, the
+`1.0.0-alpha.N` development line; `1.0.0` is a release from `main`, and the
+unmaintained 0.x line is archived at `archive/legacy-main`.
