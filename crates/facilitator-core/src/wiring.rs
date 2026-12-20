@@ -144,7 +144,7 @@ pub fn build(
         });
     }
     for (index, (network, network_rpc)) in config.network.iter().zip(rpc).enumerate() {
-        let mechanism = match (&network.family, network_rpc) {
+        let mechanisms = match (&network.family, network_rpc) {
             (Family::Evm(evm), NetworkRpc::Evm { endpoints, .. }) => {
                 let built = build_evm(
                     index,
@@ -156,7 +156,7 @@ pub fn build(
                     &sleeper,
                 )?;
                 probes.push(Arc::new(built.probe));
-                built.mechanism
+                built.mechanisms
             }
             (Family::Svm(svm), NetworkRpc::Svm { endpoints, .. }) => {
                 let built = build_svm(
@@ -171,11 +171,13 @@ pub fn build(
                     services.sponsor.clone(),
                 )?;
                 probes.push(Arc::new(built.probe));
-                built.mechanism
+                built.mechanisms
             }
             _ => return Err(WiringError::RpcShape { index }),
         };
-        builder = builder.register([NetworkPattern::Exact(network.id.clone())], mechanism);
+        for mechanism in mechanisms {
+            builder = builder.register([NetworkPattern::Exact(network.id.clone())], mechanism);
+        }
     }
     let facilitator = builder
         .observer(services.observer)
@@ -242,33 +244,58 @@ fn build_evm(
         max_priority_fee_per_gas: evm.max_priority_fee_per_gas,
         legacy: evm.legacy,
     };
-    let submitter = r402::evm::submitter::AccountSubmitter::new(
-        accounts,
-        Arc::clone(&provider),
-        fee_policy,
-        &network.id,
-    )
-    .ok_or_else(|| WiringError::EvmSubmitter {
-        index,
-        network: network.id.to_string(),
-    })?;
-    let mechanism = r402::evm::verify::ExactEvmFacilitator::new(
-        network.id.clone(),
-        r402::evm::verify::ChainConfig {
-            provider: Arc::clone(&provider),
-            confirmations: u64::from(evm.confirmations.get()),
-            legacy: evm.legacy,
-            max_fee_per_gas: evm.max_fee_per_gas,
-            max_priority_fee_per_gas: evm.max_priority_fee_per_gas,
-            gas_cap: evm.gas_cap,
-        },
-        Arc::new(submitter),
-    )
-    .map_err(|source| WiringError::EvmMechanism {
-        index,
-        network: network.id.to_string(),
-        source,
-    })?;
+    let submitter: Arc<dyn r402::evm::submitter::Submitter> = Arc::new(
+        r402::evm::submitter::AccountSubmitter::new(
+            accounts,
+            Arc::clone(&provider),
+            fee_policy,
+            &network.id,
+        )
+        .ok_or_else(|| WiringError::EvmSubmitter {
+            index,
+            network: network.id.to_string(),
+        })?,
+    );
+    let chain_config = || r402::evm::verify::ChainConfig {
+        provider: Arc::clone(&provider),
+        confirmations: u64::from(evm.confirmations.get()),
+        legacy: evm.legacy,
+        max_fee_per_gas: evm.max_fee_per_gas,
+        max_priority_fee_per_gas: evm.max_priority_fee_per_gas,
+        gas_cap: evm.gas_cap,
+    };
+    let mut mechanisms: Vec<Arc<dyn r402::core::mechanism::FacilitatorMechanism>> = Vec::new();
+    for scheme in &network.schemes {
+        match scheme.as_str() {
+            "exact" => {
+                let mechanism = r402::evm::verify::ExactEvmFacilitator::new(
+                    network.id.clone(),
+                    chain_config(),
+                    Arc::clone(&submitter),
+                )
+                .map_err(|source| WiringError::EvmMechanism {
+                    index,
+                    network: network.id.to_string(),
+                    source,
+                })?;
+                mechanisms.push(Arc::new(mechanism));
+            }
+            "upto" => {
+                let mechanism = r402::evm::upto::verify::UptoEvmFacilitator::new(
+                    network.id.clone(),
+                    chain_config(),
+                    Arc::clone(&submitter),
+                )
+                .map_err(|source| WiringError::EvmMechanism {
+                    index,
+                    network: network.id.to_string(),
+                    source,
+                })?;
+                mechanisms.push(Arc::new(mechanism));
+            }
+            _ => {}
+        }
+    }
     let probe = EvmNetworkProbe::new(
         network.id.clone(),
         probe_providers,
@@ -276,19 +303,16 @@ fn build_evm(
         signer_addresses,
         evm.min_native_balance,
     );
-    Ok(EvmBuild {
-        mechanism: Arc::new(mechanism),
-        probe,
-    })
+    Ok(EvmBuild { mechanisms, probe })
 }
 
 struct EvmBuild {
-    mechanism: Arc<dyn r402::core::mechanism::FacilitatorMechanism>,
+    mechanisms: Vec<Arc<dyn r402::core::mechanism::FacilitatorMechanism>>,
     probe: EvmNetworkProbe,
 }
 
 struct SvmBuild {
-    mechanism: Arc<dyn r402::core::mechanism::FacilitatorMechanism>,
+    mechanisms: Vec<Arc<dyn r402::core::mechanism::FacilitatorMechanism>>,
     probe: SvmNetworkProbe,
 }
 
@@ -381,7 +405,7 @@ fn build_svm(
         u128::from(svm.min_native_balance),
     );
     Ok(SvmBuild {
-        mechanism: Arc::new(mechanism),
+        mechanisms: vec![Arc::new(mechanism)],
         probe,
     })
 }

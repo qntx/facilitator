@@ -10,24 +10,30 @@ the `rust` facilitator component.
 
 ## Scope
 
-The matrix is v2 over HTTP with the `exact` scheme on local EVM and SVM chains.
-The only real facilitator is `rust`; the harness's mock facilitator is present
-only because upstream servers use it as a fallback while starting. TypeScript,
-Go, and Python clients and servers are available locally, and CI runs all three
-languages. The driver default remains TypeScript and Go so the minimal local
-matrix does not install a Python toolchain; select Python explicitly when its
-components are needed.
+The matrix is v2 over HTTP with the `exact` and `upto` schemes on local EVM
+and SVM chains. The only real facilitator is `rust`; the harness's mock
+facilitator is present only because upstream servers use it as a fallback while
+starting. TypeScript, Go, and Python clients and servers are available locally,
+and CI runs all three languages. The driver default remains TypeScript and Go
+so the minimal local matrix does not install a Python toolchain; select Python
+explicitly when its components are needed.
 
 The EVM chain is anvil chain 31337 with the repository's `TestUSDC` fixture
-deployed with EIP-712 name `USDC` and version `2`. The SVM chain is a fresh
+deployed with EIP-712 name `USDC` and version `2`. The driver installs the same
+canonical contracts as r402's chain harness: Permit2, the exact Permit2 proxy,
+both upto proxies (with their artifacts, CREATE2 salts and addresses verified),
+and the Multicall3 runtime. The client receives a local-token balance and an
+unlimited Permit2 allowance before the matrix starts. The SVM chain is a fresh
 `solana-test-validator` ledger with a six-decimal mint, a funded client token
 account, a merchant token account, and a funded facilitator fee payer. Both
 chains use fresh throwaway keys on every run.
 
-Permit2 routes are included in the generated matrix. A fresh anvil chain does
-not have the canonical Permit2 and x402 proxy contracts, so failures confined
-to those routes are local-chain limitations, not product defects. This PR does
-not deploy upstream contracts at canonical addresses.
+Direct exact-Permit2 and upto-Permit2 routes execute end to end on that chain.
+The exact and upto gas-sponsoring routes remain outside the product's
+capability: the fixture has no EIP-2612 permit surface, exact gas sponsorship
+is unimplemented, and upto gas-sponsoring extensions are explicitly rejected.
+Those rows are expected failures with per-row reasons rather than hidden
+matrix skips.
 
 ## Ports
 
@@ -139,21 +145,25 @@ unexpected-failure, unexpected-pass, and false-harness-pass scenarios. A false
 harness pass is an upstream pass that fails the transaction/network
 verification.
 
-The local TypeScript + Go + Python run has 486 scenarios in these groups:
+The local TypeScript + Go + Python run has 621 scenarios in these groups:
 
 | Group | Routes | Clients/servers | Count | Class | Reason |
 | --- | --- | --- | ---: | --- | --- |
-| Verified EVM eip3009 | `/exact/evm/eip3009`, `/exact/evm/eip3009/upfront` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end settlement verified on `eip155:31337`. |
-| Permit2 | `/exact/evm/permit2*` | five EVM-capable client slots against all nine servers | 180 | `local-chain` | Canonical Permit2, the x402 permit2 proxy, and public Base Sepolia tokens are absent on fresh anvil; upstream `e2e/scripts/permit2-approval.ts` L39-61 hard-codes public tokens and L134-149 reads them before L163-170 filters the requested token. |
+| Verified EVM EIP-3009 | `/exact/evm/eip3009`, `/exact/evm/eip3009/upfront` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end settlement verified on `eip155:31337`. |
+| Verified EVM exact Permit2 | `/exact/evm/permit2`, `/exact/evm/permit2/upfront` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end settlement verified through the canonical exact proxy. |
+| Verified EVM upto Permit2 | `/upto/evm/permit2` | five EVM-capable client slots against all nine servers | 45 | — | End-to-end upto settlement verified through the canonical upto proxy. |
+| EVM gas sponsoring | `/exact/evm/permit2-*GasSponsoring`, `/upto/evm/permit2-*GasSponsoring` | five EVM-capable client slots against all nine servers | 180 | `capability` | The fixture has no EIP-2612 permit surface; exact gas sponsorship is unimplemented and upto explicitly rejects gas-sponsoring extensions. |
 | Go server SVM | `/exact/svm*` | all eight client slots against Go echo/gin/nethttp | 72 | `upstream` | `go/mechanisms/svm/exact/server/scheme.go` L114-123 resolves a default asset before honouring an explicit price; `default_assets.go` knows only public Solana networks. |
 | SVM splits | `/exact/svm/splits` | all eight client slots against Python and TypeScript servers | 48 | `capability` | r402 `Policy::max_splits` defaults to 0 and the product schema has no splits limit, so `/supported` carries no `maxSplits`; upstream servers correctly refuse split routes (`typescript/packages/mechanisms/svm/src/exact/splits.ts` L203-229). |
 | Other SVM | `/exact/svm`, `/exact/svm/upfront` | all eight client slots against Python and TypeScript servers | 96 | `upstream` | TypeScript, Go, and Python SVM clients accept only public Solana CAIP-2 identifiers (`typescript/packages/mechanisms/svm/src/constants.ts` L127-141, `go/mechanisms/svm/utils.go` L28-34 via `types.go` L498-500, `python/x402/mechanisms/svm/utils.py` L96-106). |
 
-In the recorded run the first errors match those classes. Permit2 rows stop in
-approval setup for `/permit2` and `/permit2/upfront`, and in revoke setup for
-the two gas-sponsored variants, before any client executes. Every Go-server SVM
-row logs `no default asset configured for network solana:<local>`. Every split
-row for a Python or TypeScript server is refused by that server with
+Expected failures are therefore deterministic capability or upstream-SDK rows,
+not hidden skips. Gas-sponsored EIP-2612 rows fail because the immutable token
+has no permit/nonce surface or because upto rejects the extension as
+`invalid_payload`; ERC-20 approval rows fail because the cold-start allowance
+is absent or because upto rejects the extension. Every Go-server SVM row logs
+`no default asset configured for network solana:<local>`. Every split row for a
+Python or TypeScript server is refused by that server with
 `split_count_exceeded: 1 splits, facilitator accepts 0`; clients then observe
 HTTP 500 or the missing settlement header. Every non-split SVM row for a
 Python or TypeScript server is rejected client-side as an unsupported local

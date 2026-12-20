@@ -14,3 +14,12 @@ the Solana and dual-network shapes.
 The typed schema, cross-field validation rules, secret-source rules and exact
 validation errors are documented in the crate documentation
 (`cargo doc -p facilitator`) and enforced by `facilitator check`.
+
+## Payment schemes
+
+`[[network]].schemes` is a non-empty list without duplicates. EVM networks
+accept `"exact"`, `"upto"` or both. Solana networks accept only `"exact"`.
+When one EVM network serves both schemes, both mechanisms use the same signer
+account pool and transaction submitter, so nonce ownership remains unified.
+`/supported` is rendered by r402 from the registered mechanisms; `upto` kinds
+carry r402's `assetTransferMethod` and `facilitatorAddress` extra data.

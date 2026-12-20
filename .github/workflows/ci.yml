@@ -349,7 +349,7 @@ jobs:
     # and the upstream harness's stability. After 10 consecutive green runs the
     # repository owner may add it to gate.needs.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:

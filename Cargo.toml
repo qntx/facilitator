@@ -16,11 +16,11 @@ readme       = "README.md"
 
 [workspace.dependencies]
 # r402 is consumed as a git dependency pinned to a commit on r402 main; the cutover PR replaces it with crates.io versions.
-r402            = { git = "https://github.com/qntx/r402", rev = "628d37a884b4ee7515c446c662f4e7ce5579f14c", default-features = false }
-r402-testkit    = { git = "https://github.com/qntx/r402", rev = "628d37a884b4ee7515c446c662f4e7ce5579f14c", default-features = false }
-r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "628d37a884b4ee7515c446c662f4e7ce5579f14c" }
+r402            = { git = "https://github.com/qntx/r402", rev = "1a6d222caeefba09b093b4930148dcb3499dc0a2", default-features = false }
+r402-testkit    = { git = "https://github.com/qntx/r402", rev = "1a6d222caeefba09b093b4930148dcb3499dc0a2", default-features = false }
+r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "1a6d222caeefba09b093b4930148dcb3499dc0a2" }
 
-tokio                       = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
+tokio                       = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 axum                        = { version = "0.8.9", default-features = false }
 http                        = { version = "1.6.0" }
 tower                       = { version = "0.5.3", features = ["util"] }
@@ -42,10 +42,10 @@ bs58                        = { version = "0.5.1" }
 url                         = { version = "2.5.9" }
 reqwest                     = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 thiserror                   = { version = "2.0.21", default-features = false, features = ["std"] }
-rusqlite                    = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rusqlite                    = { version = "0.44.0", default-features = false, features = ["bundled"] }
 solana-address              = { version = "2.9.1", default-features = false, features = ["copy", "decode", "curve25519", "sha2", "std"] }
 futures-util                = { version = "0.3.34", default-features = false, features = ["std"] }
-futures-executor            = { version = "=0.3.30" }
+futures-executor            = { version = "=0.3.34" }
 getrandom                   = { version = "=0.4.3", default-features = false, features = ["std"] }
 getrandom02                 = { package = "getrandom", version = "0.2.17", default-features = false }
 getrandom03                 = { package = "getrandom", version = "0.3.4", default-features = false }

@@ -69,7 +69,7 @@ path = "svm.key"
 
 [[network]]
 id = "$EVM_NETWORK"
-schemes = ["exact"]
+schemes = ["exact", "upto"]
 signers = ["evm-hot"]
 rpc = [{ url_file = "evm-rpc-url" }]
 rpc_timeout = "400ms"

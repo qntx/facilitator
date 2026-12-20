@@ -66,7 +66,7 @@
 //!
 //! [[network]]
 //! id = "eip155:8453"                 # canonical decimal u64 chain id
-//! schemes = ["exact"]
+//! schemes = ["exact", "upto"]         # EVM only; either or both may be present
 //! signers = ["evm-hot"]
 //! rpc = [{ url_env = "BASE_RPC_URL" }, { url_file = "/run/secrets/base-rpc" }]
 //! location_hint = "enam"                 # workers only; optional object placement hint
@@ -95,7 +95,9 @@
 //!
 //! `eip155` references must be canonical decimal chain ids accepted by r402;
 //! `solana` references must be exactly 32 characters, as r402's RPC client
-//! requires.
+//! requires. EVM networks accept `exact`, `upto` or both in `schemes`; Solana
+//! networks accept only `exact`. An EVM network serving both schemes uses one
+//! account pool and one transaction submitter for them.
 //!
 //! Relative ledger, signer-file and RPC-file paths resolve against the directory
 //! containing the configuration file. Literal private keys and literal RPC URLs are

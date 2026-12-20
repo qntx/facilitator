@@ -1,17 +1,22 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use alloy_primitives::{Address, U256, hex, keccak256};
+use alloy_primitives::{Address, B256, U256, hex, keccak256};
 use alloy_sol_types::SolValue as _;
 use r402::client::Client;
 use r402::core::amount::Amount;
-use r402::core::mechanism::ClientMechanism;
+use r402::core::mechanism::{ClientMechanism, PayloadContext};
+use r402::core::time::UnixTime;
 use r402::core::version::X402Version;
-use r402::core::wire::{PaymentRequest, PaymentRequired, PaymentRequirements, ResourceInfo};
+use r402::core::wire::{
+    Extensions, PaymentPayload, PaymentRequest, PaymentRequired, PaymentRequirements, ResourceInfo,
+};
 use r402::evm::client::{ExactEvmClient, LocalSigner, Signer as _};
 use r402::evm::entropy::OsEntropy;
+use r402::evm::networks::{PERMIT2, UPTO_ERC3009_PROXY, UPTO_PERMIT2_PROXY};
+use r402::evm::upto::client::UptoEvmClient;
 use r402::http::runtime::SystemClock;
 use serde_json::{Value, json};
 
@@ -21,6 +26,12 @@ const TOKEN: &str = "process-main-token";
 const AMOUNT: u128 = 1_000;
 const CHAIN_ID: u64 = 31_337;
 const DEPLOYER: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+const CREATE2_DEPLOYER: &str = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
+const PERMIT2_SALT: &str = "0x0000000000000000000000000000000000000000d3af2663da51c10215000000";
+const UPTO_SALT: &str = "0x000000000000000000000000000000000000000000000000b000000001db633d";
+const UPTO_ERC3009_SALT: &str =
+    "0x00000000000000000000000000000000000000000000000080000000107b139b";
+const UPTO_MAXIMUM: u128 = 10_000;
 
 fn key(number: u8) -> String {
     format!("{number:064x}")
@@ -157,6 +168,54 @@ async fn set_balance(url: &str, address: Address, wei: u128) {
     .await;
 }
 
+fn artifact(root: &Path, name: &str) -> Vec<u8> {
+    hex::decode(
+        std::fs::read_to_string(root.join("crates/facilitator/tests/fixtures").join(name))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap()
+}
+
+async fn code(url: &str, address: Address) -> Vec<u8> {
+    let result = rpc(url, "eth_getCode", json!([address.to_string(), "latest"])).await;
+    hex::decode(
+        result
+            .as_str()
+            .unwrap()
+            .strip_prefix("0x")
+            .unwrap_or_default(),
+    )
+    .unwrap()
+}
+
+fn create2_address(deployer: Address, salt: B256, initcode: &[u8]) -> Address {
+    let init_hash = keccak256(initcode);
+    let mut input = Vec::with_capacity(1 + 20 + 32 + 32);
+    input.push(0xff);
+    input.extend_from_slice(deployer.as_slice());
+    input.extend_from_slice(salt.as_slice());
+    input.extend_from_slice(init_hash.as_slice());
+    Address::from_slice(&keccak256(input)[12..])
+}
+
+async fn deploy_canonical(root: &Path, url: &str, name: &str, salt: &str, expected: Address) {
+    let initcode = artifact(root, name);
+    let salt: B256 = salt.parse().unwrap();
+    let deployer: Address = CREATE2_DEPLOYER.parse().unwrap();
+    assert_eq!(create2_address(deployer, salt, &initcode), expected);
+    if !code(url, expected).await.is_empty() {
+        return;
+    }
+    let mut input = salt.to_vec();
+    input.extend_from_slice(&initcode);
+    let deployer_account: Address = DEPLOYER.parse().unwrap();
+    let hash = send_transaction(url, deployer_account, Some(deployer), &input, 8_000_000).await;
+    let receipt = wait_receipt(url, &hash).await;
+    assert_eq!(receipt.get("status").and_then(Value::as_str), Some("0x1"));
+    assert_ne!(code(url, expected).await.len(), 0);
+}
+
 struct Chain {
     _anvil: ChildKill,
     url: String,
@@ -203,8 +262,17 @@ async fn start_chain(root: &Path) -> Chain {
     let merchant_address = address(3);
     set_balance(&url, facilitator_address, 100_000_000_000_000_000_000).await;
     set_balance(&url, buyer_address, 1_000_000_000_000_000_000).await;
-    let artifact = root.join("crates/facilitator/tests/fixtures/TestUSDC.hex");
-    let mut creation = hex::decode(std::fs::read_to_string(artifact).unwrap().trim()).unwrap();
+    deploy_canonical(root, &url, "Permit2.hex", PERMIT2_SALT, PERMIT2).await;
+    deploy_canonical(root, &url, "UptoProxy.hex", UPTO_SALT, UPTO_PERMIT2_PROXY).await;
+    deploy_canonical(
+        root,
+        &url,
+        "UptoERC3009Proxy.hex",
+        UPTO_ERC3009_SALT,
+        UPTO_ERC3009_PROXY,
+    )
+    .await;
+    let mut creation = artifact(root, "TestUSDC.hex");
     creation.extend_from_slice(&("USDC".to_owned(), "2".to_owned()).abi_encode_params());
     let deployer: Address = DEPLOYER.parse().unwrap();
     let deploy_hash = send_transaction(&url, deployer, None, &creation, 8_000_000).await;
@@ -227,6 +295,28 @@ async fn start_chain(root: &Path) -> Chain {
     let mint_receipt = wait_receipt(&url, &mint_hash).await;
     assert_eq!(
         mint_receipt.get("status").and_then(Value::as_str),
+        Some("0x1")
+    );
+    let approve = call_data(
+        "approve(address,uint256)",
+        &(PERMIT2, U256::MAX).abi_encode_params(),
+    );
+    rpc(
+        &url,
+        "anvil_impersonateAccount",
+        json!([buyer_address.to_string()]),
+    )
+    .await;
+    let approve_hash = send_transaction(&url, buyer_address, Some(token), &approve, 200_000).await;
+    rpc(
+        &url,
+        "anvil_stopImpersonatingAccount",
+        json!([buyer_address.to_string()]),
+    )
+    .await;
+    let approve_receipt = wait_receipt(&url, &approve_hash).await;
+    assert_eq!(
+        approve_receipt.get("status").and_then(Value::as_str),
         Some("0x1")
     );
     Chain {
@@ -290,6 +380,109 @@ async fn smoke_payment(chain: &Chain) -> PaymentRequest {
         payment_payload: payment.into_payload(),
         payment_requirements,
     }
+}
+
+fn unix_now() -> UnixTime {
+    UnixTime::from_secs(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+}
+
+fn upto_requirements(
+    chain: &Chain,
+    method: &str,
+    maximum: u128,
+    facilitator: Address,
+) -> PaymentRequirements {
+    let mut extra = serde_json::Map::new();
+    extra.insert(
+        "assetTransferMethod".to_owned(),
+        Value::String(method.to_owned()),
+    );
+    extra.insert(
+        "facilitatorAddress".to_owned(),
+        Value::String(facilitator.to_string()),
+    );
+    extra.insert("name".to_owned(), Value::String("USDC".to_owned()));
+    extra.insert("version".to_owned(), Value::String("2".to_owned()));
+    PaymentRequirements {
+        scheme: "upto".parse().unwrap(),
+        network: "eip155:31337".parse().unwrap(),
+        amount: Amount::from(maximum),
+        asset: chain.token.to_string(),
+        pay_to: chain.merchant_address.to_string(),
+        max_timeout_seconds: 300,
+        extra: Some(extra),
+    }
+}
+
+async fn upto_payment(
+    chain: &Chain,
+    method: &str,
+    facilitator: Address,
+    charge: u128,
+) -> PaymentRequest {
+    let buyer_signer = LocalSigner::from_hex(&chain.buyer_key).unwrap();
+    let client = UptoEvmClient::new(buyer_signer, OsEntropy);
+    let requirements = upto_requirements(chain, method, UPTO_MAXIMUM, facilitator);
+    let payload = client
+        .create_payload(
+            &requirements,
+            &PayloadContext {
+                now: unix_now(),
+                extensions: None,
+            },
+        )
+        .await
+        .unwrap()
+        .payload;
+    let mut payment_requirements = requirements.clone();
+    payment_requirements.amount = Amount::from(charge);
+    PaymentRequest {
+        x402_version: X402Version,
+        payment_payload: PaymentPayload {
+            x402_version: X402Version,
+            resource: None,
+            accepted: requirements,
+            payload,
+            extensions: None,
+        },
+        payment_requirements,
+    }
+}
+
+fn upto_verify_request(request: &PaymentRequest) -> PaymentRequest {
+    let mut verify = request.clone();
+    verify.payment_requirements = verify.payment_payload.accepted.clone();
+    verify
+}
+
+async fn transaction_count(url: &str, account: Address, pending: bool) -> u64 {
+    let tag = if pending { "pending" } else { "latest" };
+    let value = rpc(
+        url,
+        "eth_getTransactionCount",
+        json!([account.to_string(), tag]),
+    )
+    .await;
+    u64::from_str_radix(
+        value.as_str().unwrap().trim_start_matches("0x"),
+        16,
+    )
+    .unwrap()
+}
+
+async fn transaction_from(url: &str, hash: &str) -> Address {
+    let transaction = rpc(url, "eth_getTransactionByHash", json!([hash])).await;
+    transaction
+        .get("from")
+        .and_then(Value::as_str)
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 pub(crate) mod svm_fixture {
