@@ -15,9 +15,14 @@ use r402::core::wire::{
     Extensions, PaymentPayload, PaymentRequest, PaymentRequired, PaymentRequirements, ResourceInfo,
 };
 use r402::evm::client::{ExactEvmClient, LocalSigner, Signer as _};
-use r402::evm::networks::{PERMIT2, UPTO_ERC3009_PROXY, UPTO_PERMIT2_PROXY};
+use r402::evm::networks::{
+    EXACT_PERMIT2_PROXY, MULTICALL3, PERMIT2, UPTO_ERC3009_PROXY, UPTO_PERMIT2_PROXY,
+};
+use r402::evm::provider::Provider;
+use r402::evm::rpc::{RpcConfig, RpcProvider};
 use r402::evm::upto::client::UptoEvmClient;
-use r402::http::runtime::SystemClock;
+use r402::http::runtime::{SystemClock, TokioRuntime};
+use r402::transport::{Endpoint, HttpTransport, ReqwestTransport};
 use serde_json::{Value, json};
 
 const ANVIL_PORT: u16 = 18_630;
@@ -28,6 +33,7 @@ const CHAIN_ID: u64 = 31_337;
 const DEPLOYER: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 const CREATE2_DEPLOYER: &str = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
 const PERMIT2_SALT: &str = "0x0000000000000000000000000000000000000000d3af2663da51c10215000000";
+const EXACT_SALT: &str = "0x0000000000000000000000000000000000000000000000003000000007263b0e";
 const UPTO_SALT: &str = "0x000000000000000000000000000000000000000000000000b000000001db633d";
 const UPTO_ERC3009_SALT: &str =
     "0x00000000000000000000000000000000000000000000000080000000107b139b";
@@ -159,6 +165,25 @@ async fn token_balance(url: &str, token: Address, owner: Address) -> u128 {
     word_u128(&eth_call(url, token, &data).await)
 }
 
+async fn token_allowance(url: &str, token: Address, owner: Address, spender: Address) -> U256 {
+    let data = call_data(
+        "allowance(address,address)",
+        &(owner, spender).abi_encode_params(),
+    );
+    let output = eth_call(url, token, &data).await;
+    U256::from_be_bytes::<32>(output.try_into().expect("allowance word"))
+}
+
+async fn native_balance(url: &str, account: Address) -> U256 {
+    let result = rpc(
+        url,
+        "eth_getBalance",
+        json!([account.to_string(), "latest"]),
+    )
+    .await;
+    U256::from_str_radix(result.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+}
+
 async fn set_balance(url: &str, address: Address, wei: u128) {
     rpc(
         url,
@@ -175,6 +200,38 @@ fn artifact(root: &Path, name: &str) -> Vec<u8> {
             .trim(),
     )
     .unwrap()
+}
+
+async fn deploy_test_token(root: &Path, url: &str, artifact_name: &str) -> Address {
+    let mut creation = artifact(root, artifact_name);
+    creation.extend_from_slice(&("USDC".to_owned(), "2".to_owned()).abi_encode_params());
+    let deployer: Address = DEPLOYER.parse().unwrap();
+    let deploy_hash = send_transaction(url, deployer, None, &creation, 8_000_000).await;
+    let deploy_receipt = wait_receipt(url, &deploy_hash).await;
+    assert_eq!(
+        deploy_receipt.get("status").and_then(Value::as_str),
+        Some("0x1")
+    );
+    deploy_receipt
+        .get("contractAddress")
+        .and_then(Value::as_str)
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+async fn mint_token(url: &str, token: Address, to: Address, amount: u128) {
+    let mint = call_data(
+        "mint(address,uint256)",
+        &(to, U256::from(amount)).abi_encode_params(),
+    );
+    let deployer: Address = DEPLOYER.parse().unwrap();
+    let mint_hash = send_transaction(url, deployer, Some(token), &mint, 200_000).await;
+    let mint_receipt = wait_receipt(url, &mint_hash).await;
+    assert_eq!(
+        mint_receipt.get("status").and_then(Value::as_str),
+        Some("0x1")
+    );
 }
 
 async fn code(url: &str, address: Address) -> Vec<u8> {
@@ -199,6 +256,23 @@ fn create2_address(deployer: Address, salt: B256, initcode: &[u8]) -> Address {
     Address::from_slice(&keccak256(input)[12..])
 }
 
+async fn install_multicall3(root: &Path, url: &str) {
+    if !code(url, MULTICALL3).await.is_empty() {
+        return;
+    }
+    let runtime = artifact(root, "Multicall3-runtime.hex");
+    rpc(
+        url,
+        "anvil_setCode",
+        json!([
+            MULTICALL3.to_string(),
+            format!("0x{}", hex::encode(runtime))
+        ]),
+    )
+    .await;
+    assert_ne!(code(url, MULTICALL3).await.len(), 0);
+}
+
 async fn deploy_canonical(root: &Path, url: &str, name: &str, salt: &str, expected: Address) {
     let initcode = artifact(root, name);
     let salt: B256 = salt.parse().unwrap();
@@ -220,10 +294,15 @@ struct Chain {
     _anvil: ChildKill,
     url: String,
     token: Address,
+    permit_token: Address,
+    transport: Arc<dyn HttpTransport>,
     facilitator_key: String,
     buyer_key: String,
     buyer_address: Address,
     merchant_address: Address,
+    gasless_exact_key: String,
+    gasless_upto_key: String,
+    erc20_zero_key: String,
 }
 
 async fn start_chain(root: &Path) -> Chain {
@@ -263,6 +342,14 @@ async fn start_chain(root: &Path) -> Chain {
     set_balance(&url, facilitator_address, 100_000_000_000_000_000_000).await;
     set_balance(&url, buyer_address, 1_000_000_000_000_000_000).await;
     deploy_canonical(root, &url, "Permit2.hex", PERMIT2_SALT, PERMIT2).await;
+    deploy_canonical(
+        root,
+        &url,
+        "ExactProxy.hex",
+        EXACT_SALT,
+        EXACT_PERMIT2_PROXY,
+    )
+    .await;
     deploy_canonical(root, &url, "UptoProxy.hex", UPTO_SALT, UPTO_PERMIT2_PROXY).await;
     deploy_canonical(
         root,
@@ -272,31 +359,16 @@ async fn start_chain(root: &Path) -> Chain {
         UPTO_ERC3009_PROXY,
     )
     .await;
-    let mut creation = artifact(root, "TestUSDC.hex");
-    creation.extend_from_slice(&("USDC".to_owned(), "2".to_owned()).abi_encode_params());
-    let deployer: Address = DEPLOYER.parse().unwrap();
-    let deploy_hash = send_transaction(&url, deployer, None, &creation, 8_000_000).await;
-    let deploy_receipt = wait_receipt(&url, &deploy_hash).await;
-    assert_eq!(
-        deploy_receipt.get("status").and_then(Value::as_str),
-        Some("0x1")
-    );
-    let token = deploy_receipt
-        .get("contractAddress")
-        .and_then(Value::as_str)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let mint = call_data(
-        "mint(address,uint256)",
-        &(buyer_address, U256::from(1_000_000_u64)).abi_encode_params(),
-    );
-    let mint_hash = send_transaction(&url, deployer, Some(token), &mint, 200_000).await;
-    let mint_receipt = wait_receipt(&url, &mint_hash).await;
-    assert_eq!(
-        mint_receipt.get("status").and_then(Value::as_str),
-        Some("0x1")
-    );
+    install_multicall3(root, &url).await;
+    let token = deploy_test_token(root, &url, "TestUSDC.hex").await;
+    let permit_token = deploy_test_token(root, &url, "TestUSDCPermit.hex").await;
+    mint_token(&url, token, buyer_address, 1_000_000).await;
+    let gasless_exact_key = key(5);
+    let gasless_upto_key = key(6);
+    let erc20_zero_key = key(7);
+    mint_token(&url, permit_token, address(5), 1_000_000).await;
+    mint_token(&url, permit_token, address(6), 1_000_000).await;
+    mint_token(&url, token, address(7), 1_000_000).await;
     let approve = call_data(
         "approve(address,uint256)",
         &(PERMIT2, U256::MAX).abi_encode_params(),
@@ -323,10 +395,15 @@ async fn start_chain(root: &Path) -> Chain {
         _anvil: anvil,
         url,
         token,
+        permit_token,
+        transport: Arc::new(ReqwestTransport::new().unwrap()),
         facilitator_key,
         buyer_key,
         buyer_address,
         merchant_address,
+        gasless_exact_key,
+        gasless_upto_key,
+        erc20_zero_key,
     }
 }
 
@@ -393,6 +470,7 @@ fn unix_now() -> UnixTime {
 
 fn upto_requirements(
     chain: &Chain,
+    asset: Address,
     method: &str,
     maximum: u128,
     facilitator: Address,
@@ -412,22 +490,24 @@ fn upto_requirements(
         scheme: "upto".parse().unwrap(),
         network: "eip155:31337".parse().unwrap(),
         amount: Amount::from(maximum),
-        asset: chain.token.to_string(),
+        asset: asset.to_string(),
         pay_to: chain.merchant_address.to_string(),
         max_timeout_seconds: 300,
         extra: Some(extra),
     }
 }
 
-async fn upto_payment(
+async fn upto_payment_for(
     chain: &Chain,
+    payer_key: &str,
+    asset: Address,
     method: &str,
     facilitator: Address,
     charge: u128,
 ) -> PaymentRequest {
-    let buyer_signer = LocalSigner::from_hex(&chain.buyer_key).unwrap();
+    let buyer_signer = LocalSigner::from_hex(payer_key).unwrap();
     let client = UptoEvmClient::new(buyer_signer, OsEntropy);
-    let requirements = upto_requirements(chain, method, UPTO_MAXIMUM, facilitator);
+    let requirements = upto_requirements(chain, asset, method, UPTO_MAXIMUM, facilitator);
     let payload = client
         .create_payload(
             &requirements,
@@ -454,6 +534,23 @@ async fn upto_payment(
     }
 }
 
+async fn upto_payment(
+    chain: &Chain,
+    method: &str,
+    facilitator: Address,
+    charge: u128,
+) -> PaymentRequest {
+    upto_payment_for(
+        chain,
+        &chain.buyer_key,
+        chain.token,
+        method,
+        facilitator,
+        charge,
+    )
+    .await
+}
+
 fn upto_verify_request(request: &PaymentRequest) -> PaymentRequest {
     let mut verify = request.clone();
     verify.payment_requirements = verify.payment_payload.accepted.clone();
@@ -468,11 +565,7 @@ async fn transaction_count(url: &str, account: Address, pending: bool) -> u64 {
         json!([account.to_string(), tag]),
     )
     .await;
-    u64::from_str_radix(
-        value.as_str().unwrap().trim_start_matches("0x"),
-        16,
-    )
-    .unwrap()
+    u64::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
 }
 
 async fn transaction_from(url: &str, hash: &str) -> Address {
@@ -485,7 +578,27 @@ async fn transaction_from(url: &str, hash: &str) -> Address {
         .unwrap()
 }
 
+fn buyer_evm_provider(chain: &Chain) -> Arc<dyn Provider> {
+    let network = "eip155:31337".parse().unwrap();
+    Arc::new(
+        RpcProvider::new(
+            &network,
+            vec![Endpoint::parse(&chain.url).unwrap()],
+            Arc::clone(&chain.transport),
+            RpcConfig {
+                timeout: Duration::from_secs(5),
+                retries: 1,
+                backoff_initial: Duration::from_millis(10),
+                backoff_max: Duration::from_millis(50),
+                max_response_bytes: 1024 * 1024,
+                sleeper: Arc::new(TokioRuntime),
+                entropy: Arc::new(OsEntropy),
+            },
+        )
+        .unwrap(),
+    )
+}
+
 pub(crate) mod svm_fixture {
     include!("svm.rs");
 }
-
