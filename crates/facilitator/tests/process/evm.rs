@@ -9,15 +9,15 @@ use alloy_primitives::{Address, B256, U256, hex, keccak256};
 use alloy_sol_types::SolValue as _;
 use r402::client::Client;
 use r402::core::amount::Amount;
+use r402::core::entropy::OsEntropy;
 use r402::core::mechanism::ClientMechanism;
 use r402::core::price::{AssetAmount, Price};
 use r402::core::time::UnixTime;
 use r402::core::version::X402Version;
 use r402::core::wire::{PaymentRequest, PaymentRequirements, ResourceInfo};
 use r402::evm::client::{ExactEvmClient, LocalSigner, Signer as _};
-use r402::evm::entropy::OsEntropy;
 use r402::evm::server::ExactEvmServer;
-use r402::http::runtime::{SystemClock, SystemRandom, TokioRuntime};
+use r402::http::runtime::{SystemClock, TokioRuntime};
 use r402::http::{RemoteConfig, RemoteFacilitator};
 use r402::server::{Offer, ResourceServer, Route};
 use serde_json::{Value, json};
@@ -553,7 +553,7 @@ impl EvmPayments {
             port,
             Arc::new(SystemClock),
             Arc::new(TokioRuntime),
-            Arc::new(SystemRandom),
+            Arc::new(OsEntropy),
         )
         .mechanism(Arc::new(ExactEvmServer::new()))
         .route("protected", route)

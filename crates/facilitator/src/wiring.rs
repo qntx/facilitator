@@ -7,6 +7,7 @@ use std::time::Duration;
 use facilitator_core::config::{Config, Ledger};
 use facilitator_core::rpc::NetworkRpc;
 use facilitator_core::signer::Signers;
+use r402::core::entropy::Entropy;
 use r402::core::settlement::SettlementLedger;
 use r402::facilitator::Observer;
 use r402::http::runtime::{SystemClock, TokioRuntime};
@@ -83,6 +84,7 @@ pub fn build(
     signers: &Signers,
     rpc: Vec<NetworkRpc>,
     transport: &Arc<dyn HttpTransport>,
+    entropy: Arc<dyn Entropy>,
     observer: Arc<dyn Observer>,
 ) -> Result<Wired, WiringError> {
     let clock: Arc<dyn r402::core::time::Clock> = Arc::new(SystemClock);
@@ -122,6 +124,7 @@ pub fn build(
         facilitator_core::wiring::Services {
             runtime,
             transport: Arc::clone(transport),
+            entropy,
             ledger: Arc::clone(&ledger),
             sponsor,
             observer,

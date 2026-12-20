@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use r402::core::entropy::Entropy;
 use r402::core::network::Network;
 
 use crate::config::Config;
@@ -18,6 +19,7 @@ pub(crate) const SVM_READ_BACKOFF_BASE_MAX: Duration = Duration::from_millis(249
 pub(crate) fn evm_rpc_config(
     timeout: Duration,
     sleeper: Arc<dyn r402::core::time::Sleeper>,
+    entropy: Arc<dyn Entropy>,
 ) -> r402::evm::rpc::RpcConfig {
     r402::evm::rpc::RpcConfig {
         timeout,
@@ -26,19 +28,21 @@ pub(crate) fn evm_rpc_config(
         backoff_max: EVM_BACKOFF_MAX,
         max_response_bytes: RPC_MAX_RESPONSE_BYTES,
         sleeper,
-        entropy: Arc::new(r402::evm::entropy::OsEntropy),
+        entropy,
     }
 }
 
 pub(crate) fn svm_rpc_config(
     timeout: Duration,
     sleeper: Arc<dyn r402::core::time::Sleeper>,
+    entropy: Arc<dyn Entropy>,
 ) -> r402::svm::rpc::RpcConfig {
     r402::svm::rpc::RpcConfig {
         timeout,
         read_retries: SVM_RPC_READ_RETRIES,
         max_response_bytes: RPC_MAX_RESPONSE_BYTES,
         sleeper,
+        entropy,
     }
 }
 

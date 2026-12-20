@@ -9,7 +9,7 @@ authors.workspace      = true
 publish                = false
 
 [dev-dependencies]
-r402             = { workspace = true, features = ["client", "runtime", "http-client", "http-server", "evm-client", "evm-server", "evm-local-signer", "svm-client", "svm-server", "svm-rpc", "svm-keypair", "transport-reqwest"] }
+r402             = { workspace = true, features = ["client", "runtime", "http-client", "http-server", "evm-client", "evm-server", "evm-local-signer", "evm-rpc", "svm-client", "svm-server", "svm-rpc", "svm-keypair", "transport-reqwest", "eip2612-gas"] }
 alloy-primitives = { workspace = true }
 alloy-sol-types  = { workspace = true }
 reqwest          = { workspace = true }

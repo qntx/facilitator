@@ -165,6 +165,7 @@ fn build_object(state: &Rc<State>, env: &Env) -> Result<Built, String> {
     };
     let spawn: Arc<dyn r402::core::settle::Spawn> = Arc::new(ObjectSpawn::new(Rc::clone(state)));
     let transport: Arc<dyn r402::transport::HttpTransport> = Arc::new(FetchTransport);
+    let entropy: Arc<dyn r402::core::entropy::Entropy> = Arc::new(r402::core::entropy::OsEntropy);
     let wired = wiring::build(
         &config,
         &signers,
@@ -172,6 +173,7 @@ fn build_object(state: &Rc<State>, env: &Env) -> Result<Built, String> {
         wiring::Services {
             runtime: runtime(spawn),
             transport,
+            entropy,
             ledger: Arc::clone(&ledger_service),
             sponsor,
             observer: Arc::new(MetricsObserver),

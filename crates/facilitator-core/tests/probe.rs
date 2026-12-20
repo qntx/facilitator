@@ -13,6 +13,7 @@ mod tests {
     use axum::response::Json as ResponseJson;
     use facilitator_core::chain::{EvmNetworkProbe, SvmNetworkProbe};
     use facilitator_core::ready::{Check, NetworkProbe};
+    use r402::core::entropy::OsEntropy;
     use r402::evm::provider::Provider as EvmProvider;
     use r402::evm::rpc::{RpcConfig as EvmRpcConfig, RpcProvider};
     use r402::http::runtime::TokioRuntime;
@@ -117,7 +118,7 @@ mod tests {
             backoff_max: Duration::from_millis(1),
             max_response_bytes: 1024 * 1024,
             sleeper: Arc::new(TokioRuntime),
-            entropy: Arc::new(r402::evm::entropy::OsEntropy),
+            entropy: Arc::new(OsEntropy),
         }
     }
 
@@ -166,6 +167,7 @@ mod tests {
             read_retries: 0,
             max_response_bytes: 1024 * 1024,
             sleeper: Arc::new(TokioRuntime),
+            entropy: Arc::new(OsEntropy),
         }
     }
 

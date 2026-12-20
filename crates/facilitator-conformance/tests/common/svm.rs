@@ -11,7 +11,8 @@ use r402::core::mechanism::ClientMechanism;
 use r402::core::price::{AssetAmount, Price};
 use r402::core::version::X402Version;
 use r402::core::wire::{PaymentRequest, PaymentRequirements, ResourceInfo};
-use r402::http::runtime::{SystemClock, SystemRandom, TokioRuntime};
+use r402::core::entropy::{Entropy, OsEntropy};
+use r402::http::runtime::{SystemClock, TokioRuntime};
 use r402::http::{RemoteConfig, RemoteFacilitator};
 use r402::server::{Offer, ResourceServer, Route};
 use r402::svm::client::{ClientConfig, ExactSvmClient};
@@ -473,11 +474,12 @@ impl SvmPayments {
             extensions: None,
             streaming: false,
         };
+        let entropy: Arc<dyn Entropy> = Arc::new(OsEntropy);
         let server = ResourceServer::builder(
             port,
             Arc::new(SystemClock),
             Arc::new(TokioRuntime),
-            Arc::new(SystemRandom),
+            Arc::clone(&entropy),
         )
         .mechanism(Arc::new(ExactSvmServer::new().unwrap()))
         .route("protected", route)
@@ -493,10 +495,14 @@ impl SvmPayments {
             read_retries: 2,
             max_response_bytes: 1024 * 1024,
             sleeper: Arc::new(TokioRuntime),
+            entropy: Arc::clone(&entropy),
         };
         let rpc = Arc::new(RpcClient::new(&network, vec![endpoint], transport, config).unwrap());
         let mechanism: Arc<dyn ClientMechanism> =
-            Arc::new(ExactSvmClient::new(signer, rpc, ClientConfig::default()).unwrap());
+            Arc::new(
+                ExactSvmClient::new(signer, rpc, entropy, ClientConfig::default())
+                    .unwrap(),
+            );
         let client = Client::builder(Arc::new(SystemClock))
             .mechanism(mechanism)
             .build()

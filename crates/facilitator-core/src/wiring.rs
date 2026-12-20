@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use r402::core::entropy::Entropy;
 use r402::core::network::NetworkPattern;
 use r402::core::settle::Backoff;
 use r402::core::settlement::SettlementLedger;
@@ -21,6 +22,8 @@ pub struct Services {
     pub runtime: r402::facilitator::Runtime,
     /// Shared HTTP transport.
     pub transport: Arc<dyn HttpTransport>,
+    /// Shared operating-system entropy source.
+    pub entropy: Arc<dyn Entropy>,
     /// Settlement ledger.
     pub ledger: Arc<dyn SettlementLedger>,
     /// Optional sponsorship budget store.
@@ -154,6 +157,7 @@ pub fn build(
                     &services.transport,
                     signers,
                     &sleeper,
+                    &services.entropy,
                 )?;
                 probes.push(Arc::new(built.probe));
                 built.mechanisms
@@ -168,6 +172,7 @@ pub fn build(
                     signers,
                     Arc::clone(&clock),
                     &sleeper,
+                    &services.entropy,
                     services.sponsor.clone(),
                 )?;
                 probes.push(Arc::new(built.probe));
@@ -189,6 +194,10 @@ pub fn build(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "network construction needs each independent configured input"
+)]
 fn build_evm(
     index: usize,
     network: &crate::config::NetworkConfig,
@@ -197,13 +206,18 @@ fn build_evm(
     transport: &Arc<dyn HttpTransport>,
     signer_map: &Signers,
     sleeper: &Arc<dyn r402::core::time::Sleeper>,
+    entropy: &Arc<dyn Entropy>,
 ) -> Result<EvmBuild, WiringError> {
     let main = Arc::new(
         r402::evm::rpc::RpcProvider::new(
             &network.id,
             endpoints.clone(),
             Arc::clone(transport),
-            evm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
+            evm_rpc_config(
+                network.rpc_timeout,
+                Arc::clone(sleeper),
+                Arc::clone(entropy),
+            ),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
@@ -214,7 +228,11 @@ fn build_evm(
                 &network.id,
                 vec![endpoint],
                 Arc::clone(transport),
-                evm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
+                evm_rpc_config(
+                    network.rpc_timeout,
+                    Arc::clone(sleeper),
+                    Arc::clone(entropy),
+                ),
             )
             .map_err(|_| WiringError::Probe {
                 index,
@@ -329,6 +347,7 @@ fn build_svm(
     signer_map: &Signers,
     clock: Arc<dyn r402::core::time::Clock>,
     sleeper: &Arc<dyn r402::core::time::Sleeper>,
+    entropy: &Arc<dyn Entropy>,
     sponsorship: Option<Arc<dyn r402::svm::sponsor::SponsorBudget>>,
 ) -> Result<SvmBuild, WiringError> {
     let mut signers: Vec<Arc<dyn r402::svm::signer::Signer>> = Vec::new();
@@ -348,7 +367,11 @@ fn build_svm(
             &network.id,
             endpoints.clone(),
             Arc::clone(transport),
-            svm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
+            svm_rpc_config(
+                network.rpc_timeout,
+                Arc::clone(sleeper),
+                Arc::clone(entropy),
+            ),
         )
         .map_err(|_| WiringError::RpcShape { index })?,
     );
@@ -389,7 +412,11 @@ fn build_svm(
                 &network.id,
                 vec![endpoint],
                 Arc::clone(transport),
-                svm_rpc_config(network.rpc_timeout, Arc::clone(sleeper)),
+                svm_rpc_config(
+                    network.rpc_timeout,
+                    Arc::clone(sleeper),
+                    Arc::clone(entropy),
+                ),
             )
             .map_err(|_| WiringError::Probe {
                 index,

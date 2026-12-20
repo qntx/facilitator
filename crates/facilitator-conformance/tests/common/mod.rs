@@ -7,6 +7,7 @@ use alloy_primitives::{Address, B256, U256, hex, keccak256};
 use alloy_sol_types::SolValue as _;
 use r402::client::Client;
 use r402::core::amount::Amount;
+use r402::core::entropy::OsEntropy;
 use r402::core::mechanism::{ClientMechanism, PayloadContext};
 use r402::core::time::UnixTime;
 use r402::core::version::X402Version;
@@ -14,7 +15,6 @@ use r402::core::wire::{
     Extensions, PaymentPayload, PaymentRequest, PaymentRequired, PaymentRequirements, ResourceInfo,
 };
 use r402::evm::client::{ExactEvmClient, LocalSigner, Signer as _};
-use r402::evm::entropy::OsEntropy;
 use r402::evm::networks::{PERMIT2, UPTO_ERC3009_PROXY, UPTO_PERMIT2_PROXY};
 use r402::evm::upto::client::UptoEvmClient;
 use r402::http::runtime::SystemClock;

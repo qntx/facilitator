@@ -202,12 +202,13 @@ async fn check(path: &std::path::Path, probe: bool, edition: Edition) -> Result<
             }
             output.push("sponsorship store: ok\n".to_owned());
         }
-        let transport = http_transport()?;
+        let (transport, entropy) = command_services()?;
         let wired = crate::wiring::build(
             &config,
             &signers,
             endpoints,
             &transport,
+            entropy,
             std::sync::Arc::new(facilitator_core::metrics::MetricsObserver),
         )?;
         let readiness = facilitator_core::ready::Readiness::new(
@@ -271,10 +272,13 @@ async fn check(path: &std::path::Path, probe: bool, edition: Edition) -> Result<
     print_stdout(&output.concat())
 }
 
-fn http_transport() -> Result<std::sync::Arc<dyn r402::transport::HttpTransport>, CliError> {
-    let transport: std::sync::Arc<dyn r402::transport::HttpTransport> =
-        std::sync::Arc::new(r402::transport::ReqwestTransport::new()?);
-    Ok(transport)
+type SharedTransport = std::sync::Arc<dyn r402::transport::HttpTransport>;
+type SharedEntropy = std::sync::Arc<dyn r402::core::entropy::Entropy>;
+
+fn command_services() -> Result<(SharedTransport, SharedEntropy), CliError> {
+    let transport: SharedTransport = std::sync::Arc::new(r402::transport::ReqwestTransport::new()?);
+    let entropy: SharedEntropy = std::sync::Arc::new(r402::core::entropy::OsEntropy);
+    Ok((transport, entropy))
 }
 
 fn print_stdout(output: &str) -> Result<(), CliError> {
@@ -294,12 +298,13 @@ async fn serve(path: &std::path::Path, dev: bool) -> Result<crate::lifecycle::Ex
         },
     )?;
     let metrics_handle = crate::metrics::install()?;
-    let transport = http_transport()?;
+    let (transport, entropy) = command_services()?;
     let wired = crate::wiring::build(
         &config,
         &signers,
         endpoints,
         &transport,
+        entropy,
         std::sync::Arc::new(facilitator_core::metrics::MetricsObserver),
     )?;
     let readiness = std::sync::Arc::new(facilitator_core::ready::Readiness::new(

@@ -21,12 +21,12 @@ mod tests {
 
     use axum::extract::{Json, State};
     use axum::response::Json as ResponseJson;
+    use r402::core::entropy::OsEntropy;
     use r402::core::mechanism::{ClientMechanism, PayloadContext};
     use r402::core::time::UnixTime;
     use r402::core::version::X402Version;
     use r402::core::wire::{PaymentPayload, PaymentRequest, PaymentRequirements};
     use r402::evm::client::{ExactEvmClient, LocalSigner};
-    use r402::evm::entropy::OsEntropy;
     use serde_json::Value;
     use tempfile::TempDir;
 
