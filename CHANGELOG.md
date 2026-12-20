@@ -10,9 +10,21 @@ The format is based on [Keep a Changelog]; this project follows
 
 ## [Unreleased]
 
+### Added
+
+- EVM networks can serve the x402 `upto` scheme beside or instead of `exact`
+  in the native and Workers editions. The mechanisms share the network's
+  signer account pool and transaction submitter, support the Permit2 and
+  EIP-3009 asset-transfer methods through r402, and are covered by black-box
+  full, partial, zero-charge, over-maximum, facilitator-binding and
+  gas-sponsoring-rejection conformance cases.
+
 ### Changed
 
-- CI runs the upstream x402 end-to-end matrix for TypeScript, Go and Python.
+- CI runs the upstream x402 end-to-end matrix for TypeScript, Go and Python,
+  including local-chain exact and upto Permit2 rows.
+- r402 is pinned at `1a6d222caeefba09b093b4930148dcb3499dc0a2` for the EVM
+  upto mechanisms and the shared alloy/rusqlite dependency lines.
 - The CI workflows are pinned to qntx/workflows v4.1.1 and the required
   gate enforces the org repository conformance checks.
 - Product quick-start, configuration, deployment and operations

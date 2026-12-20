@@ -617,13 +617,19 @@ pub enum ConfigError {
         /// Scheme array index.
         scheme_index: usize,
     },
-    /// Only the exact scheme is servable.
-    #[error("network[{index}].schemes[{scheme_index}] is not exact")]
+    /// The scheme is not servable on this network family.
+    #[error(
+        "network[{index}].schemes[{scheme_index}] scheme {scheme} is not supported on {family}"
+    )]
     UnsupportedScheme {
         /// Network array index.
         index: usize,
         /// Scheme array index.
         scheme_index: usize,
+        /// Configured scheme.
+        scheme: String,
+        /// Network family.
+        family: &'static str,
     },
     /// A network has no signers.
     #[error("network[{index}].signers must be non-empty")]

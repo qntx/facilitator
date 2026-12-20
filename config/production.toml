@@ -95,8 +95,8 @@ path = "/run/secrets/svm-hot.key"
 [[network]]
 # CAIP-2 identifier of Base mainnet.
 id = "eip155:8453"
-# Only the exact scheme is servable.
-schemes = ["exact"]
+# EVM networks accept "exact", "upto" or both; this example serves both.
+schemes = ["exact", "upto"]
 # Signers backing this network; every id must be defined above.
 signers = ["evm-hot"]
 # Ordered failover endpoints; URLs are secrets, never literals.

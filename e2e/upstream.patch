@@ -2,17 +2,22 @@ Upstream: https://github.com/x402-foundation/x402
 Commit: b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
 
 Hunks:
-- exact EVM/SVM catalogs: register the rust facilitator and make USD-priced
-  routes explicit assets overridable by EVM_ASSET/SVM_ASSET/EVM_PERMIT2_ASSET.
+- EVM exact/upto and SVM exact catalogs: register the rust facilitator and make
+  USD-priced or Permit2-priced routes explicit assets overridable by
+  EVM_ASSET/SVM_ASSET/EVM_PERMIT2_ASSET.
 - component discovery and catalog types: register rust as a component language.
 - network set: allow EVM_TESTNET_CAIP2/SVM_TESTNET_CAIP2 to identify local chains.
 - port allocator: add E2E_PORT_BASE/E2E_PORT_LIMIT bounds for the reserved window.
+- payment retry heuristic: coldstart rows and deterministic invalid_payload
+  protocol rejections run once in this local-chain matrix.
 - setup: allow E2E_SETUP_LANGUAGES, E2E_SETUP_TRANSPORTS, and
   E2E_SETUP_FACILITATORS to skip unused client/server/facilitator components.
 - env preflight: treat harness-injected network and RPC variables as assigned.
+- Permit2 approval helper: scan only the requested custom token instead of every
+  hard-coded public token before applying the caller's filter.
 
 diff --git a/e2e/config/mechanisms_evm.json b/e2e/config/mechanisms_evm.json
-index 2a8282f7..be28234a 100644
+index 2a8282f7..449ecc27 100644
 --- a/e2e/config/mechanisms_evm.json
 +++ b/e2e/config/mechanisms_evm.json
 @@ -258,10 +258,14 @@
@@ -124,6 +129,62 @@ index 2a8282f7..be28234a 100644
        },
        "extensions": [
          "bazaar",
+@@ -370,7 +387,8 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "schemeOptions": {
+         "permit2Direct": true
+@@ -378,6 +396,7 @@
+       "price": {
+         "amount": "2000",
+         "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET",
+         "permit2Domain": true
+       },
+       "extensions": [
+@@ -393,7 +412,8 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "schemeOptions": {
+         "coldstart": true
+@@ -401,6 +421,7 @@
+       "price": {
+         "amount": "2000",
+         "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET",
+         "permit2Domain": true
+       },
+       "extensions": [
+@@ -417,14 +438,16 @@
+       "sdks": [
+         "typescript",
+         "go",
+-        "python"
++        "python",
++        "rust"
+       ],
+       "schemeOptions": {
+         "coldstart": true
+       },
+       "price": {
+         "amount": "2000",
+-        "assetRef": "permit2"
++        "assetRef": "permit2",
++        "assetEnv": "EVM_PERMIT2_ASSET"
+       },
+       "extensions": [
+         "bazaar",
+
 diff --git a/e2e/config/mechanisms_svm.json b/e2e/config/mechanisms_svm.json
 index b5c0c532..de624be9 100644
 --- a/e2e/config/mechanisms_svm.json
@@ -303,10 +364,18 @@ index becc4e5b..cc308763 100644
    };
  }
 diff --git a/e2e/test.ts b/e2e/test.ts
-index 93390d99..07186b3d 100644
+index 93390d99..7bb5e311 100644
 --- a/e2e/test.ts
 +++ b/e2e/test.ts
-@@ -1306,7 +1306,17 @@ async function runTest() {
+@@ -81,6 +81,7 @@ const EVM_PAYMENT_RETRY_DELAY_MS = 4000;
+ function isTransientPaymentFailure(error?: string): boolean {
+   if (!error) return false;
+   const e = error.toLowerCase();
++  if (e.includes('invalid_payload')) return false;
+   return (
+     e.includes('402') ||
+     e.includes('payment required') ||
+@@ -1306,7 +1307,17 @@ async function runTest() {
    }
  
    let testResults: DetailedTestResult[] = [];
@@ -325,3 +394,39 @@ index 93390d99..07186b3d 100644
  
    // Assign ports and start all facilitators
    const facilitatorManagers = new Map<string, FacilitatorManager>();
+@@ -1882,7 +1893,8 @@ async function runTest() {
+           // propagated across load-balanced RPC nodes). Retry with a delay so
+           // state can settle; eip3009 and non-EVM flows run once (maxAttempts=1).
+           const isPermit2 = endpointAssetTransferMethod(scenario.endpoint) === 'permit2';
+-          const maxAttempts = isEvm && isPermit2 ? EVM_PAYMENT_MAX_ATTEMPTS : 1;
++          const coldstart = scenario.endpoint.schemeOptions?.coldstart === true;
++          const maxAttempts = isEvm && isPermit2 && !coldstart ? EVM_PAYMENT_MAX_ATTEMPTS : 1;
+           let result = await runSingleTest(scenario, port, tn, cLog);
+           for (
+             let attempt = 1;
+
+diff --git a/e2e/scripts/permit2-approval.ts b/e2e/scripts/permit2-approval.ts
+--- a/e2e/scripts/permit2-approval.ts
++++ b/e2e/scripts/permit2-approval.ts
+@@ -128,10 +128,19 @@
+   console.log(`📍 Network: ${evmChain.name} (${evmNetwork})`);
+   console.log(`🔐 Permit2: ${PERMIT2_ADDRESS}\n`);
+
+-  // Display balance and allowance for all known tokens
++  const knownTokens = Object.values(TOKENS);
++  const matchingTokens = filterAddress
++    ? knownTokens.filter((token) => getAddress(token.address) === filterAddress)
++    : knownTokens;
++  const tokensToScan =
++    filterAddress && matchingTokens.length === 0
++      ? [{ address: filterAddress, decimals: 6, name: 'custom token' }]
++      : matchingTokens;
++
++  // Display balance and allowance for the tokens being processed
+   const tokenStates: { name: string; address: `0x${string}`; decimals: number; balance: bigint; allowance: bigint }[] = [];
+
+-  for (const token of Object.values(TOKENS)) {
++  for (const token of tokensToScan) {
+     const balance = await publicClient.readContract({
+       address: token.address,
+       abi: erc20Abi,

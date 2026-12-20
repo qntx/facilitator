@@ -58,7 +58,7 @@ var = "SVM_KEY"
 
 [[network]]
 id = "eip155:31337"
-schemes = ["exact"]
+schemes = ["exact", "upto"]
 signers = ["evm-hot"]
 rpc = [{ url_env = "EVM_RPC" }]
 rpc_timeout = "1s"
@@ -115,7 +115,7 @@ min_native_balance = 100000000
     }
 
     #[test]
-    fn builds_memory_ledger_and_both_mechanisms_without_network_io() {
+    fn builds_memory_ledger_and_all_mechanisms_without_network_io() {
         let (config, env) = fixture();
         let store = facilitator::secret::HostSecrets(&env);
         let signers = signer::load(&config, &store).unwrap();
@@ -131,7 +131,7 @@ min_native_balance = 100000000
         assert_eq!(wired.probes.len(), 2);
         assert!(wired.sqlite.is_none());
         let supported = wired.facilitator.handle_supported();
-        assert_eq!(supported.body.kinds.len(), 2);
+        assert_eq!(supported.body.kinds.len(), 3);
         assert!(
             supported
                 .body
@@ -145,6 +145,25 @@ min_native_balance = 100000000
                 .kinds
                 .iter()
                 .any(|kind| kind.network.to_string() == "solana:11111111111111111111111111111111")
+        );
+        let upto = supported
+            .body
+            .kinds
+            .iter()
+            .find(|kind| {
+                kind.scheme.as_str() == "upto" && kind.network.to_string() == "eip155:31337"
+            })
+            .unwrap();
+        let extra = upto.extra.as_ref().unwrap();
+        assert_eq!(
+            extra.get("assetTransferMethod"),
+            Some(&serde_json::Value::String("permit2".to_owned()))
+        );
+        assert_eq!(
+            extra
+                .get("facilitatorAddress")
+                .and_then(serde_json::Value::as_str),
+            Some("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf")
         );
     }
 
@@ -202,7 +221,7 @@ min_native_balance = 100000000
             Arc::new(MetricsObserver),
         )
         .unwrap();
-        assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 4);
+        assert_eq!(wired.facilitator.handle_supported().body.kinds.len(), 5);
     }
 
     #[test]

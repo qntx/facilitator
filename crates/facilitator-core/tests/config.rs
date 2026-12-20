@@ -302,7 +302,7 @@ min_native_balance = "10000000000000000"
     }
 
     #[test]
-    fn c13_schemes_nonempty_unique_exact() {
+    fn c13_schemes_nonempty_unique_and_family_scoped() {
         accept(BASELINE);
         let empty = BASELINE.replace("schemes = [\"exact\"]", "schemes = []");
         assert!(matches!(
@@ -318,14 +318,50 @@ min_native_balance = "10000000000000000"
                 scheme_index: 1
             }
         ));
-        let unsupported = BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"upto\"]");
+        let unsupported = BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"debit\"]");
+        let error = refuse(&unsupported);
         assert!(matches!(
-            refuse(&unsupported),
+            error,
             ConfigError::UnsupportedScheme {
                 index: 0,
-                scheme_index: 0
+                scheme_index: 0,
+                ..
             }
         ));
+        assert!(
+            error
+                .to_string()
+                .contains("scheme debit is not supported on evm"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn evm_accepts_upto_and_svm_rejects_it() {
+        let upto_only = BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"upto\"]");
+        accept(&upto_only);
+        let both = BASELINE.replace("schemes = [\"exact\"]", "schemes = [\"exact\", \"upto\"]");
+        accept(&both);
+
+        let svm_signer = "\n[signer.svm-hot]\nkind=\"env\"\nvar=\"SVM_KEY\"\n";
+        let svm = solana_network("\"svm-hot\"", "{ url_env = \"SVM_RPC\" }")
+            .replace("schemes=[\"exact\"]", "schemes=[\"upto\"]");
+        let text = format!("{BASELINE}{svm_signer}{svm}");
+        let error = refuse(&text);
+        assert!(matches!(
+            error,
+            ConfigError::UnsupportedScheme {
+                index: 1,
+                scheme_index: 0,
+                ..
+            }
+        ));
+        assert!(
+            error
+                .to_string()
+                .contains("scheme upto is not supported on svm"),
+            "{error}"
+        );
     }
 
     #[test]

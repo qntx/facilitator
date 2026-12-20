@@ -73,10 +73,20 @@ fn validate_network_shape(index: usize, network: &NetworkConfig) -> Result<(), C
                 scheme_index,
             });
         }
-        if scheme.as_str() != "exact" {
+        let supported = match &network.family {
+            Family::Evm(_) => matches!(scheme.as_str(), "exact" | "upto"),
+            Family::Svm(_) => scheme.as_str() == "exact",
+        };
+        if !supported {
+            let family = match &network.family {
+                Family::Evm(_) => "evm",
+                Family::Svm(_) => "svm",
+            };
             return Err(ConfigError::UnsupportedScheme {
                 index,
                 scheme_index,
+                scheme: scheme.as_str().to_owned(),
+                family,
             });
         }
     }

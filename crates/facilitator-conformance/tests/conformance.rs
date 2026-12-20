@@ -126,7 +126,7 @@ kind = "file"
 path = "keys/evm.key"
 [[network]]
 id = "eip155:31337"
-schemes = ["exact"]
+schemes = ["exact", "upto"]
 signers = ["evm-hot"]
 rpc = [{{ url_env = "EVM_RPC_URL" }}]
 rpc_timeout = "2s"
@@ -139,7 +139,7 @@ gas_cap = 2000000
 min_native_balance = "1"
 [[network]]
 id = "eip155:31338"
-schemes = ["exact"]
+schemes = ["exact", "upto"]
 signers = ["evm-hot"]
 rpc = [{{ url_env = "EVM_RPC_URL_2" }}]
 rpc_timeout = "2s"
@@ -219,7 +219,7 @@ var = "EVM_SIGNER_KEY"
 
 [[network]]
 id = "eip155:31337"
-schemes = ["exact"]
+schemes = ["exact", "upto"]
 signers = ["evm-hot"]
 rpc = [{{ url_env = "EVM_RPC_URL" }}]
 rpc_timeout = "2s"
@@ -234,7 +234,7 @@ min_native_balance = "1"
 
 [[network]]
 id = "eip155:31338"
-schemes = ["exact"]
+schemes = ["exact", "upto"]
 signers = ["evm-hot"]
 rpc = [{{ url_env = "EVM_RPC_URL_2" }}]
 rpc_timeout = "2s"
@@ -710,6 +710,124 @@ fn result(out: &mut Vec<String>, case: &str, pass: bool) {
     out.push(row);
 }
 
+async fn post_payment(
+    client: &reqwest::Client,
+    path: &str,
+    payment: &PaymentRequest,
+    ip: &str,
+    claimant: Option<&str>,
+) -> (reqwest::StatusCode, Value) {
+    let response = post_json(
+        client,
+        path,
+        serde_json::to_vec(payment).unwrap(),
+        Some(TOKEN),
+        ip,
+        claimant,
+    )
+    .await;
+    let status = response.status();
+    let body = response.json().await.unwrap();
+    (status, body)
+}
+
+async fn upto_charge_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    method: &str,
+    charge: u128,
+    verify_ip: &str,
+    settle_ip: &str,
+    claimant: &str,
+) -> bool {
+    let payment = upto_payment(chain, method, address(1), charge).await;
+    let verify_payment = upto_verify_request(&payment);
+    let (verify_status, verify_json) =
+        post_payment(client, "/verify", &verify_payment, verify_ip, None).await;
+    let buyer_before = token_balance(&chain.url, chain.token, chain.buyer_address).await;
+    let merchant_before = token_balance(&chain.url, chain.token, chain.merchant_address).await;
+    let facilitator_nonce_before = transaction_count(&chain.url, address(1), false).await;
+    let (settle_status, settle_json) =
+        post_payment(client, "/settle", &payment, settle_ip, Some(claimant)).await;
+    let buyer_after = token_balance(&chain.url, chain.token, chain.buyer_address).await;
+    let merchant_after = token_balance(&chain.url, chain.token, chain.merchant_address).await;
+    let facilitator_nonce_after = transaction_count(&chain.url, address(1), false).await;
+    let transaction = settle_json
+        .get("transaction")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let sender_ok = if charge == 0 {
+        transaction.is_empty() && facilitator_nonce_after == facilitator_nonce_before
+    } else {
+        !transaction.is_empty()
+            && transaction_from(&chain.url, transaction).await == address(1)
+            && facilitator_nonce_after == facilitator_nonce_before + 1
+    };
+    verify_status == reqwest::StatusCode::OK
+        && verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+        && settle_status == reqwest::StatusCode::OK
+        && settle_json.get("success").and_then(Value::as_bool) == Some(true)
+        && settle_json.get("amount").and_then(Value::as_str) == Some(charge.to_string().as_str())
+        && settle_json.get("network").and_then(Value::as_str) == Some("eip155:31337")
+        && buyer_before - buyer_after == charge
+        && merchant_after - merchant_before == charge
+        && sender_ok
+}
+
+async fn upto_above_maximum_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    method: &str,
+    ip: &str,
+    claimant: &str,
+) -> bool {
+    let payment = upto_payment(chain, method, address(1), UPTO_MAXIMUM + 1).await;
+    let before = transaction_count(&chain.url, address(1), false).await;
+    let (status, body) = post_payment(client, "/settle", &payment, ip, Some(claimant)).await;
+    let after = transaction_count(&chain.url, address(1), false).await;
+    status == reqwest::StatusCode::OK
+        && body.get("success").and_then(Value::as_bool) == Some(false)
+        && body.get("errorReason").and_then(Value::as_str)
+            == Some("invalid_upto_evm_payload_settlement_exceeds_amount")
+        && body.get("transaction").and_then(Value::as_str) == Some("")
+        && after == before
+}
+
+async fn upto_gas_sponsoring_rejected_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    method: &str,
+    extension: &str,
+    ip: &str,
+) -> bool {
+    let mut payment = upto_payment(chain, method, address(1), UPTO_MAXIMUM).await;
+    let mut extensions = serde_json::Map::new();
+    extensions.insert(extension.to_owned(), json!({}));
+    payment.payment_payload.extensions = Some(Extensions(extensions));
+    let verify_payment = upto_verify_request(&payment);
+    let (status, body) = post_payment(client, "/verify", &verify_payment, ip, None).await;
+    status == reqwest::StatusCode::OK
+        && body.get("isValid").and_then(Value::as_bool) == Some(false)
+        && body.get("invalidReason").and_then(Value::as_str) == Some("invalid_payload")
+        && body.get("invalidMessage").and_then(Value::as_str)
+            == Some("gas-sponsoring extensions are not supported")
+}
+
+async fn upto_wrong_facilitator_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    method: &str,
+    expected_reason: &str,
+    ip: &str,
+) -> bool {
+    let payment = upto_payment(chain, method, address(4), UPTO_MAXIMUM).await;
+    let verify_payment = upto_verify_request(&payment);
+    let (status, body) = post_payment(client, "/verify", &verify_payment, ip, None).await;
+    status == reqwest::StatusCode::OK
+        && body.get("isValid").and_then(Value::as_bool) == Some(false)
+        && body.get("invalidReason").and_then(Value::as_str) == Some(expected_reason)
+}
+
 #[tokio::test]
 #[ignore = "black-box suite started by run.sh"]
 async fn conformance_suite() {
@@ -854,7 +972,9 @@ SVM_RPC_URL_2={}
     let expected_kinds = json!([
         {"x402Version":2,"scheme":"exact","network":"eip155:31337"},
         {"x402Version":2,"scheme":"exact","network":"eip155:31338"},
-        {"x402Version":2,"scheme":"exact","network":svm_chain.network,"extra":{"feePayer":svm_chain.fee_payer,"transactionVersions":[0],"ataCreationSponsored":true}}
+        {"x402Version":2,"scheme":"exact","network":svm_chain.network,"extra":{"feePayer":svm_chain.fee_payer,"transactionVersions":[0],"ataCreationSponsored":true}},
+        {"x402Version":2,"scheme":"upto","network":"eip155:31337","extra":{"assetTransferMethod":"permit2","facilitatorAddress":signer.clone()}},
+        {"x402Version":2,"scheme":"upto","network":"eip155:31338","extra":{"assetTransferMethod":"permit2","facilitatorAddress":signer.clone()}}
     ]);
     let expected_signers = json!({
         "eip155:*":[signer],
@@ -1097,6 +1217,91 @@ SVM_RPC_URL_2={}
             && buyer_before - buyer_after == AMOUNT
             && merchant_after - merchant_before == AMOUNT,
     );
+
+    for (method, eip3009) in [("permit2", false), ("eip3009", true)] {
+        let prefix = if eip3009 { "eip3009" } else { "permit2" };
+        let full = upto_charge_ok(
+            &client,
+            &chain,
+            method,
+            UPTO_MAXIMUM,
+            &next_ip(),
+            &next_ip(),
+            &format!("upto-{prefix}-full"),
+        )
+        .await;
+        result(&mut table, &format!("case_upto_{prefix}_full_charge"), full);
+
+        let partial_charge = if eip3009 { 4_000 } else { 7_000 };
+        let partial = upto_charge_ok(
+            &client,
+            &chain,
+            method,
+            partial_charge,
+            &next_ip(),
+            &next_ip(),
+            &format!("upto-{prefix}-partial"),
+        )
+        .await;
+        result(
+            &mut table,
+            &format!("case_upto_{prefix}_partial_charge"),
+            partial,
+        );
+
+        let zero = upto_charge_ok(
+            &client,
+            &chain,
+            method,
+            0,
+            &next_ip(),
+            &next_ip(),
+            &format!("upto-{prefix}-zero"),
+        )
+        .await;
+        result(&mut table, &format!("case_upto_{prefix}_zero_charge"), zero);
+
+        let above = upto_above_maximum_ok(
+            &client,
+            &chain,
+            method,
+            &next_ip(),
+            &format!("upto-{prefix}-above"),
+        )
+        .await;
+        result(
+            &mut table,
+            &format!("case_upto_{prefix}_above_maximum_rejected"),
+            above,
+        );
+
+        for (extension, label) in [
+            ("eip2612GasSponsoring", "eip2612_gas_sponsoring"),
+            ("erc20ApprovalGasSponsoring", "erc20_gas_sponsoring"),
+        ] {
+            let gas_sponsoring =
+                upto_gas_sponsoring_rejected_ok(&client, &chain, method, extension, &next_ip())
+                    .await;
+            result(
+                &mut table,
+                &format!("case_upto_{prefix}_{label}_rejected"),
+                gas_sponsoring,
+            );
+        }
+
+        let expected_reason = if eip3009 {
+            "invalid_upto_evm_eip3009_facilitator_mismatch"
+        } else {
+            "upto_facilitator_mismatch"
+        };
+        let wrong_facilitator =
+            upto_wrong_facilitator_ok(&client, &chain, method, expected_reason, &next_ip()).await;
+        result(
+            &mut table,
+            &format!("case_upto_{prefix}_wrong_facilitator_verify"),
+            wrong_facilitator,
+        );
+    }
 
     let underfunded_payment = smoke_payment(&chain).await;
     let underfunded_body = serde_json::to_vec(&underfunded_payment).unwrap();
