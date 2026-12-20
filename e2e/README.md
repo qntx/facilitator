@@ -18,22 +18,24 @@ and CI runs all three languages. The driver default remains TypeScript and Go
 so the minimal local matrix does not install a Python toolchain; select Python
 explicitly when its components are needed.
 
-The EVM chain is anvil chain 31337 with the repository's `TestUSDC` fixture
-deployed with EIP-712 name `USDC` and version `2`. The driver installs the same
-canonical contracts as r402's chain harness: Permit2, the exact Permit2 proxy,
-both upto proxies (with their artifacts, CREATE2 salts and addresses verified),
-and the Multicall3 runtime. The client receives a local-token balance and an
-unlimited Permit2 allowance before the matrix starts. The SVM chain is a fresh
-`solana-test-validator` ledger with a six-decimal mint, a funded client token
-account, a merchant token account, and a funded facilitator fee payer. Both
-chains use fresh throwaway keys on every run.
+The EVM chain is anvil chain 31337 with the repository's `TestUSDCPermit`
+fixture deployed with EIP-712 name `USDC` and version `2`. The driver installs
+the same canonical contracts as r402's chain harness: Permit2, the exact
+Permit2 proxy, both upto proxies (with their artifacts, CREATE2 salts and
+addresses verified), and the Multicall3 runtime. The client receives a
+local-token balance and an unlimited Permit2 allowance before the matrix
+starts. The SVM chain is a fresh `solana-test-validator` ledger with a
+six-decimal mint, a funded client token account, a merchant token account, and
+a funded facilitator fee payer. Both chains use fresh throwaway keys on every
+run.
 
 Direct exact-Permit2 and upto-Permit2 routes execute end to end on that chain.
-The exact and upto gas-sponsoring routes remain outside the product's
-capability: the fixture has no EIP-2612 permit surface, exact gas sponsorship
-is unimplemented, and upto gas-sponsoring extensions are explicitly rejected.
-Those rows are expected failures with per-row reasons rather than hidden
-matrix skips.
+The exact and upto EIP-2612 gas-sponsoring routes also execute end to end after
+the harness revokes the client's Permit2 allowance and drains its native ETH.
+The ERC-20 approval gas-sponsoring routes remain outside the product's
+capability: r402 does not implement that extension, so it is ignored and the
+cold-start zero-allowance payment cannot settle. Those rows are expected
+failures with per-row reasons rather than hidden matrix skips.
 
 ## Ports
 
@@ -62,6 +64,13 @@ through the upstream `packageManager` pin, Go, uv for Python components,
 
 ```bash
 FACILITATOR_E2E_LANGUAGES=typescript,go,python bash e2e/upstream.sh
+```
+
+Additional positional arguments are forwarded to the upstream `pnpm test`
+command. For example, a focused gas-sponsoring matrix is:
+
+```bash
+FACILITATOR_E2E_LANGUAGES=go bash e2e/upstream.sh '--endpoints=/.*GasSponsoring'
 ```
 
 Optional environment variables:
@@ -94,6 +103,16 @@ The driver always appends `localhost,127.0.0.1,::1` to both `NO_PROXY` and
 through a proxy. It does not hard-code a proxy: on a machine that needs one
 for package downloads, export `HTTP_PROXY` and `HTTPS_PROXY` explicitly before
 running the driver.
+
+The upstream harness's coldstart helper originally spends the facilitator
+wallet directly when funding the client's revocation gas. That is valid only
+for externally hosted facilitators whose nonce management is unknown to the
+harness; r402 explicitly owns and caches the service account's signing nonce
+sequence. The local patch therefore uses a separate
+`COLDSTART_FUNDER_EVM_PRIVATE_KEY`. The driver generates and funds that key on
+every run, and the harness funds and drains the client through it. This keeps
+the product facilitator account exclusive to the product while preserving the
+upstream coldstart sequence exactly.
 
 ## Facilitator component contract
 
@@ -152,16 +171,25 @@ The local TypeScript + Go + Python run has 621 scenarios in these groups:
 | Verified EVM EIP-3009 | `/exact/evm/eip3009`, `/exact/evm/eip3009/upfront` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end settlement verified on `eip155:31337`. |
 | Verified EVM exact Permit2 | `/exact/evm/permit2`, `/exact/evm/permit2/upfront` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end settlement verified through the canonical exact proxy. |
 | Verified EVM upto Permit2 | `/upto/evm/permit2` | five EVM-capable client slots against all nine servers | 45 | — | End-to-end upto settlement verified through the canonical upto proxy. |
-| EVM gas sponsoring | `/exact/evm/permit2-*GasSponsoring`, `/upto/evm/permit2-*GasSponsoring` | five EVM-capable client slots against all nine servers | 180 | `capability` | The fixture has no EIP-2612 permit surface; exact gas sponsorship is unimplemented and upto explicitly rejects gas-sponsoring extensions. |
+| Verified EVM EIP-2612 gas sponsoring | `/exact/evm/permit2-eip2612GasSponsoring`, `/upto/evm/permit2-eip2612GasSponsoring` | five EVM-capable client slots against all nine servers | 90 | — | End-to-end gasless settlement verified on `eip155:31337` after the coldstart allowance revoke and native-gas drain. |
+| EVM ERC-20 approval gas sponsoring | `/exact/evm/permit2-erc20ApprovalGasSponsoring`, `/upto/evm/permit2-erc20ApprovalGasSponsoring` | five EVM-capable client slots against all nine servers | 90 | `capability` | r402 implements no ERC-20 approval gas-sponsoring extension, so the extension is ignored and the cold-start zero-allowance payment cannot settle. |
 | Go server SVM | `/exact/svm*` | all eight client slots against Go echo/gin/nethttp | 72 | `upstream` | `go/mechanisms/svm/exact/server/scheme.go` L114-123 resolves a default asset before honouring an explicit price; `default_assets.go` knows only public Solana networks. |
 | SVM splits | `/exact/svm/splits` | all eight client slots against Python and TypeScript servers | 48 | `capability` | r402 `Policy::max_splits` defaults to 0 and the product schema has no splits limit, so `/supported` carries no `maxSplits`; upstream servers correctly refuse split routes (`typescript/packages/mechanisms/svm/src/exact/splits.ts` L203-229). |
 | Other SVM | `/exact/svm`, `/exact/svm/upfront` | all eight client slots against Python and TypeScript servers | 96 | `upstream` | TypeScript, Go, and Python SVM clients accept only public Solana CAIP-2 identifiers (`typescript/packages/mechanisms/svm/src/constants.ts` L127-141, `go/mechanisms/svm/utils.go` L28-34 via `types.go` L498-500, `python/x402/mechanisms/svm/utils.py` L96-106). |
 
 Expected failures are therefore deterministic capability or upstream-SDK rows,
-not hidden skips. Gas-sponsored EIP-2612 rows fail because the immutable token
-has no permit/nonce surface or because upto rejects the extension as
-`invalid_payload`; ERC-20 approval rows fail because the cold-start allowance
-is absent or because upto rejects the extension. Every Go-server SVM row logs
+not hidden skips. The exact and upto EIP-2612 rows are verified passes: the
+client signs the Permit2 authorization plus an EIP-2612 permit after the
+coldstart helper has revoked the unlimited allowance and drained native gas,
+and the facilitator settles the transfer without any payer gas. Exact permits
+are fully consumed by the exact payment; upto permits leave the signed maximum
+minus the settled partial charge, which the next coldstart setup explicitly
+revokes. The ERC-20 approval rows remain capability failures because r402 does
+not implement that extension: the extension data is ignored and the zero-
+allowance Permit2 verification returns `permit2_allowance_required`. Depending
+on the SDK, that 412 is either a thrown client error or an exit-0 JSON response;
+the latter is one of the upstream false passes described below, but it has no
+transaction and is not verified. Every Go-server SVM row logs
 `no default asset configured for network solana:<local>`. Every split row for a
 Python or TypeScript server is refused by that server with
 `split_count_exceeded: 1 splits, facilitator accepts 0`; clients then observe
@@ -187,9 +215,10 @@ Upstream false passes are a harness defect, not product evidence.
 `e2e/src/proxy-base.ts` L173-196 treats exit code 0 plus any JSON line as
 process success, `e2e/src/clients/generic-client.ts` L62-69 forwards that
 without reading the JSON's own `success`, and `e2e/test.ts` L1701 uses only
-the outer process result. Consequently a client printing
-`{"success":false,"status_code":500}` with exit code 0 can be reported as
-`✅ Test passed`. The `verified` column is the matrix verdict.
+the outer process result. Consequently a client printing an error payload with
+exit code 0 can be reported as `✅ Test passed`. This includes both
+`{"success":false,"status_code":500}` and Python's outer `success:true`
+wrapper around a nested 412 error. The `verified` column is the matrix verdict.
 
 The owner's three spec-over-reference decisions are not exercised by this
 matrix: it has no Rust client or server, and no upstream component sends a

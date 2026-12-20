@@ -2,14 +2,17 @@ Upstream: https://github.com/x402-foundation/x402
 Commit: b2028c6ab75149c8baaf6bcb9195bbd74452bcdf
 
 Hunks:
-- EVM exact/upto and SVM exact catalogs: register the rust facilitator and make
+- EVM exact/upto and SVM exact catalogs: register the rust facilitator, make
   USD-priced or Permit2-priced routes explicit assets overridable by
-  EVM_ASSET/SVM_ASSET/EVM_PERMIT2_ASSET.
+  EVM_ASSET/SVM_ASSET/EVM_PERMIT2_ASSET, and declare the local Permit2 token
+  EIP-712 domain on exact EIP-2612 rows.
 - component discovery and catalog types: register rust as a component language.
 - network set: allow EVM_TESTNET_CAIP2/SVM_TESTNET_CAIP2 to identify local chains.
 - port allocator: add E2E_PORT_BASE/E2E_PORT_LIMIT bounds for the reserved window.
 - payment retry heuristic: coldstart rows and deterministic invalid_payload
   protocol rejections run once in this local-chain matrix.
+- coldstart wallet setup: fund and drain through COLDSTART_FUNDER_EVM_PRIVATE_KEY
+  rather than externally spending the facilitator service wallet's nonce sequence.
 - setup: allow E2E_SETUP_LANGUAGES, E2E_SETUP_TRANSPORTS, and
   E2E_SETUP_FACILITATORS to skip unused client/server/facilitator components.
 - env preflight: treat harness-injected network and RPC variables as assigned.
@@ -91,7 +94,7 @@ index 2a8282f7..449ecc27 100644
          "permit2Domain": true
        },
        "extensions": [
-@@ -330,13 +342,16 @@
+@@ -330,13 +342,17 @@
        "sdks": [
          "typescript",
          "go",
@@ -107,6 +110,7 @@ index 2a8282f7..449ecc27 100644
 +        "amount": "1000",
 +        "assetRef": "permit2",
 +        "assetEnv": "EVM_PERMIT2_ASSET",
++        "permit2Domain": true,
          "declareAssetTransferMethod": true
        },
        "extensions": [
@@ -226,7 +230,7 @@ index 94ecd1b7..23e06694 100755
 +++ b/e2e/setup.sh
 @@ -44,6 +44,22 @@ FAILED=0
  FAILED_COMPONENTS=()
- 
+
  SKIP_NAMES="shared node_modules .venv __pycache__ .next"
 +SETUP_LANGUAGES="${E2E_SETUP_LANGUAGES:-typescript,go,python}"
 +SETUP_TRANSPORTS="${E2E_SETUP_TRANSPORTS:-http,mcp}"
@@ -244,7 +248,7 @@ index 94ecd1b7..23e06694 100755
 +    *) return 1 ;;
 +  esac
 +}
- 
+
  is_skipped() {
    local name=$1
 @@ -168,6 +184,9 @@ process_role_v2() {
@@ -254,7 +258,7 @@ index 94ecd1b7..23e06694 100755
 +    if ! language_selected "$language"; then
 +      continue
 +    fi
- 
+
      for transport_dir in "$language_dir"/*; do
        [ -d "$transport_dir" ] || continue
 @@ -177,6 +196,9 @@ process_role_v2() {
@@ -264,18 +268,18 @@ index 94ecd1b7..23e06694 100755
 +      if ! transport_selected "$transport"; then
 +        continue
 +      fi
- 
+
        if [ "$transport" = "mcp" ]; then
          if has_setup_work "$transport_dir"; then
 @@ -237,7 +259,9 @@ echo "======================================================="
- 
+
  process_role_v2 "servers" "server"
  process_role_v2 "clients" "client"
 -process_directory_flat "facilitators" "facilitator" "external-proxies"
 +if [ "${E2E_SETUP_FACILITATORS:-true}" = true ]; then
 +  process_directory_flat "facilitators" "facilitator" "external-proxies"
 +fi
- 
+
  if [ "$INCLUDE_LEGACY" = true ]; then
    process_role_v2 "legacy/servers" "legacy-server"
 diff --git a/e2e/src/component.ts b/e2e/src/component.ts
@@ -285,11 +289,11 @@ index 29ff5136..1bf73f6c 100644
 @@ -13,7 +13,7 @@ const SKIP_COMPONENT_DIRS = new Set([
    '.next',
  ]);
- 
+
 -const LANGUAGES = new Set(['typescript', 'go', 'python']);
 +const LANGUAGES = new Set(['typescript', 'go', 'python', 'rust']);
  const TRANSPORTS = new Set(['http', 'mcp']);
- 
+
  type ComponentLocation = {
 diff --git a/e2e/src/mechanisms.ts b/e2e/src/mechanisms.ts
 index eb2cb1b9..abec37c6 100644
@@ -297,7 +301,7 @@ index eb2cb1b9..abec37c6 100644
 +++ b/e2e/src/mechanisms.ts
 @@ -25,7 +25,7 @@ const CARDANO_ALWAYS_SUCCEEDS_ADDRESS =
    'addr_test1wp8l7eylksmjas7ypzm0q35dwnjdxxvsfn0z0lflqzgs55stpd682';
- 
+
  /** Keep local types here to avoid circular imports with types.ts / networks.ts. */
 -export type SdkId = 'typescript' | 'python' | 'go';
 +export type SdkId = 'typescript' | 'python' | 'go' | 'rust';
@@ -313,17 +317,17 @@ index eb2cb1b9..abec37c6 100644
 +  'SVM_NETWORK',
 +  'SVM_RPC_URL',
  ]);
- 
+
  /**
 @@ -769,7 +773,7 @@ export function enrichConfigFromMechanisms(
    }
- 
+
    const sdk = String(config.language ?? '');
 -  if (!sdk || !['typescript', 'python', 'go'].includes(sdk)) {
 +  if (!sdk || !['typescript', 'python', 'go', 'rust'].includes(sdk)) {
      return config;
    }
- 
+
 diff --git a/e2e/src/networks/networks.ts b/e2e/src/networks/networks.ts
 index b8e765f0..e7dfe9bc 100644
 --- a/e2e/src/networks/networks.ts
@@ -348,7 +352,7 @@ index becc4e5b..cc308763 100644
 +++ b/e2e/src/ports.ts
 @@ -10,12 +10,15 @@ const FETCH_BLOCKED_PORTS = new Set([
  ]);
- 
+
  /** Returns successive ports, skipping those blocked by Node.js fetch. */
 -export function createPortAllocator(startPort = 4022): () => number {
 +export function createPortAllocator(startPort = 4022, endPort = 65535): () => number {
@@ -364,7 +368,7 @@ index becc4e5b..cc308763 100644
    };
  }
 diff --git a/e2e/test.ts b/e2e/test.ts
-index 93390d99..7bb5e311 100644
+index 93390d99..7cb08987 100644
 --- a/e2e/test.ts
 +++ b/e2e/test.ts
 @@ -81,6 +81,7 @@ const EVM_PAYMENT_RETRY_DELAY_MS = 4000;
@@ -375,9 +379,132 @@ index 93390d99..7bb5e311 100644
    return (
      e.includes('402') ||
      e.includes('payment required') ||
-@@ -1306,7 +1307,17 @@ async function runTest() {
+@@ -332,21 +333,21 @@ function getEvmClients(evm: NetworkConfig) {
+   const evmChain = evm.caip2 === 'eip155:8453' ? base : baseSepolia;
+   const evmRpcUrl = evm.rpcUrl;
+
+-  const facilitatorKey = process.env.FACILITATOR_EVM_PRIVATE_KEY;
++  const coldstartFunderKey = process.env.COLDSTART_FUNDER_EVM_PRIVATE_KEY;
+   const clientKey = process.env.CLIENT_EVM_PRIVATE_KEY;
+-  if (!facilitatorKey || !clientKey) {
+-    throw new Error('FACILITATOR_EVM_PRIVATE_KEY and CLIENT_EVM_PRIVATE_KEY must be set');
++  if (!coldstartFunderKey || !clientKey) {
++    throw new Error('COLDSTART_FUNDER_EVM_PRIVATE_KEY and CLIENT_EVM_PRIVATE_KEY must be set');
    }
- 
+
+-  const facilitatorAccount = privateKeyToAccount(facilitatorKey as `0x${string}`);
++  const coldstartFunderAccount = privateKeyToAccount(coldstartFunderKey as `0x${string}`);
+   const clientAccount = privateKeyToAccount(clientKey as `0x${string}`);
+
+   const publicClient = createPublicClient({
+     chain: evmChain,
+     transport: http(evmRpcUrl),
+   });
+-  const facilitatorWallet = createWalletClient({
+-    account: facilitatorAccount,
++  const coldstartFunderWallet = createWalletClient({
++    account: coldstartFunderAccount,
+     chain: evmChain,
+     transport: http(evmRpcUrl),
+   });
+@@ -356,7 +357,7 @@ function getEvmClients(evm: NetworkConfig) {
+     transport: http(evmRpcUrl),
+   });
+
+-  return { publicClient, facilitatorWallet, clientWallet, facilitatorAccount, clientAccount };
++  return { publicClient, coldstartFunderWallet, clientWallet, coldstartFunderAccount, clientAccount };
+ }
+
+ type EvmResourceKeyContext = {
+@@ -408,11 +409,13 @@ const REVOKE_FUND_AMOUNT = parseEther('0.0002');
+ const FUND_TX_GAS_BUFFER = parseEther('0.00005');
+
+ /**
+- * Send a small amount of ETH from the facilitator wallet to the client wallet
+- * so the client can pay gas for Permit2 revocation transactions.
++ * Send a small amount of ETH from the coldstart funder wallet to the client
++ * wallet so the client can pay gas for Permit2 revocation transactions. This
++ * wallet is deliberately separate from the facilitator service wallet: the
++ * service owns and caches its signing nonces.
+  */
+ async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
+-  const { publicClient, facilitatorWallet, facilitatorAccount, clientAccount } = getEvmClients(evm);
++  const { publicClient, coldstartFunderWallet, coldstartFunderAccount, clientAccount } = getEvmClients(evm);
+
+   const clientBalance = await publicClient.getBalance({ address: clientAccount.address });
+   if (clientBalance >= REVOKE_FUND_AMOUNT) {
+@@ -420,26 +423,25 @@ async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
+     return true;
+   }
+
+-  const facilitatorBalance = await publicClient.getBalance({ address: facilitatorAccount.address });
+-  if (facilitatorBalance < REVOKE_FUND_AMOUNT + FUND_TX_GAS_BUFFER) {
+-    errorLog(`  ❌ Facilitator wallet ${facilitatorAccount.address} has insufficient ETH (${formatEther(facilitatorBalance)}) to fund client for revoke.`);
+-    errorLog(`     Please fund the facilitator wallet with testnet ETH (need at least ${formatEther(REVOKE_FUND_AMOUNT + FUND_TX_GAS_BUFFER)} ETH, including the funding transaction gas buffer).`);
++  const funderBalance = await publicClient.getBalance({ address: coldstartFunderAccount.address });
++  if (funderBalance < REVOKE_FUND_AMOUNT + FUND_TX_GAS_BUFFER) {
++    errorLog(`  ❌ Coldstart funder wallet ${coldstartFunderAccount.address} has insufficient ETH (${formatEther(funderBalance)}) to fund client for revoke.`);
++    errorLog(`     Please fund the coldstart funder wallet with testnet ETH (need at least ${formatEther(REVOKE_FUND_AMOUNT + FUND_TX_GAS_BUFFER)} ETH, including the funding transaction gas buffer).`);
+     return false;
+   }
+
+   verboseLog(`  💸 Funding client ${clientAccount.address} with ${formatEther(REVOKE_FUND_AMOUNT)} ETH for revoke...`);
+-  // Retry on nonce errors: load-balanced RPCs can return stale pending nonces,
+-  // especially when the facilitator SERVICE process (same private key) is settling
+-  // payments concurrently. A fresh nonce fetch + small delay usually resolves it.
++  // Retry on nonce errors: load-balanced RPCs can return stale pending nonces.
++  // A fresh nonce fetch + small delay usually resolves it.
+   let lastErr: Error | null = null;
+   for (let attempt = 0; attempt < 3; attempt++) {
+     if (attempt > 0) await new Promise(r => setTimeout(r, 500));
+     try {
+       const nonce = await publicClient.getTransactionCount({
+-        address: facilitatorAccount.address,
++        address: coldstartFunderAccount.address,
+         blockTag: 'pending',
+       });
+-      const hash = await facilitatorWallet.sendTransaction({
++      const hash = await coldstartFunderWallet.sendTransaction({
+         to: clientAccount.address,
+         value: REVOKE_FUND_AMOUNT,
+         nonce,
+@@ -459,13 +461,13 @@ async function fundClientForRevoke(evm: NetworkConfig): Promise<boolean> {
+ }
+
+ /**
+- * Drain all ETH from the client wallet back to the facilitator wallet,
++ * Drain all ETH from the client wallet back to the coldstart funder wallet,
+  * leaving the client with ~0 ETH so the gas sponsoring funding step is
+  * exercised during the test.
+  */
+ async function drainClientETH(evm: NetworkConfig): Promise<boolean> {
+   try {
+-    const { publicClient, clientWallet, facilitatorAccount, clientAccount } = getEvmClients(evm);
++    const { publicClient, clientWallet, coldstartFunderAccount, clientAccount } = getEvmClients(evm);
+
+     // Use pending balance so we see any in-flight fund transaction that hasn't confirmed yet.
+     const balance = await publicClient.getBalance({ address: clientAccount.address, blockTag: 'pending' });
+@@ -482,7 +484,7 @@ async function drainClientETH(evm: NetworkConfig): Promise<boolean> {
+       return true;
+     }
+
+-    verboseLog(`  💸 Draining ${formatEther(sendAmount)} ETH from client back to facilitator...`);
++    verboseLog(`  💸 Draining ${formatEther(sendAmount)} ETH from client back to the coldstart funder...`);
+     // Retry on nonce/replacement errors: the revoke tx may still be pending on
+     // some RPC nodes so the pending nonce can be stale. A short delay + explicit
+     // pending-nonce fetch resolves it the same way fundClientForRevoke does.
+@@ -495,7 +497,7 @@ async function drainClientETH(evm: NetworkConfig): Promise<boolean> {
+           blockTag: 'pending',
+         });
+         const hash = await clientWallet.sendTransaction({
+-          to: facilitatorAccount.address,
++          to: coldstartFunderAccount.address,
+           value: sendAmount,
+           nonce,
+         });
+@@ -1306,7 +1308,17 @@ async function runTest() {
+   }
+
    let testResults: DetailedTestResult[] = [];
 -  const allocatePort = createPortAllocator(4022);
 +  const portBase = Number.parseInt(process.env.E2E_PORT_BASE ?? '4022', 10);
@@ -391,10 +518,10 @@ index 93390d99..7bb5e311 100644
 +    process.exit(1);
 +  }
 +  const allocatePort = createPortAllocator(portBase, portLimit);
- 
+
    // Assign ports and start all facilitators
    const facilitatorManagers = new Map<string, FacilitatorManager>();
-@@ -1882,7 +1893,8 @@ async function runTest() {
+@@ -1882,7 +1894,8 @@ async function runTest() {
            // propagated across load-balanced RPC nodes). Retry with a delay so
            // state can settle; eip3009 and non-EVM flows run once (maxAttempts=1).
            const isPermit2 = endpointAssetTransferMethod(scenario.endpoint) === 'permit2';
@@ -404,7 +531,6 @@ index 93390d99..7bb5e311 100644
            let result = await runSingleTest(scenario, port, tn, cLog);
            for (
              let attempt = 1;
-
 diff --git a/e2e/scripts/permit2-approval.ts b/e2e/scripts/permit2-approval.ts
 --- a/e2e/scripts/permit2-approval.ts
 +++ b/e2e/scripts/permit2-approval.ts
