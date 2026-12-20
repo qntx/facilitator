@@ -140,6 +140,13 @@ pub fn build(
             },
             max_in_flight,
         });
+    if config
+        .network
+        .iter()
+        .any(|network| matches!(network.family, Family::Evm(_)))
+    {
+        builder = builder.extension(r402::extensions::eip2612_gas::EIP2612_GAS_SPONSORING_KEY);
+    }
     let mut probes: Vec<Arc<dyn NetworkProbe>> = Vec::new();
     if rpc.len() != config.network.len() {
         return Err(WiringError::RpcShape {

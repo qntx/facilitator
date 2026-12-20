@@ -12,19 +12,26 @@ The format is based on [Keep a Changelog]; this project follows
 
 ### Added
 
+- EVM networks serve and advertise the `eip2612GasSponsoring` extension.
+  A payer with a token balance but no native gas or prior Permit2 allowance
+  can settle exact and upto Permit2 payments through r402's atomic
+  permit-plus-settlement path; `/supported.extensions` never advertises the
+  unimplemented `erc20ApprovalGasSponsoring` extension.
+
 - EVM networks can serve the x402 `upto` scheme beside or instead of `exact`
   in the native and Workers editions. The mechanisms share the network's
   signer account pool and transaction submitter, support the Permit2 and
   EIP-3009 asset-transfer methods through r402, and are covered by black-box
-  full, partial, zero-charge, over-maximum, facilitator-binding and
-  gas-sponsoring-rejection conformance cases.
+  full, partial, zero-charge, over-maximum and facilitator-binding
+  conformance cases.
 
 ### Changed
 
 - CI runs the upstream x402 end-to-end matrix for TypeScript, Go and Python,
   including local-chain exact and upto Permit2 rows.
-- r402 is pinned at `1a6d222caeefba09b093b4930148dcb3499dc0a2` for the EVM
-  upto mechanisms and the shared alloy/rusqlite dependency lines.
+- r402 is pinned at `9a9b6897e52926b7d195d5bb5d8273525bbf964a`; randomness
+  now uses r402's centralized entropy seam, injected once at each edition's
+  engine-entry service construction point.
 - The CI workflows are pinned to qntx/workflows v4.1.1 and the required
   gate enforces the org repository conformance checks.
 - Product quick-start, configuration, deployment and operations
