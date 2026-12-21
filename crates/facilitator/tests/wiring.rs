@@ -11,6 +11,7 @@ mod tests {
     use facilitator_core::metrics::MetricsObserver;
     use facilitator_core::secret::Env;
     use facilitator_core::{rpc, signer};
+    use r402::core::entropy::OsEntropy;
     use solana_keypair::Keypair;
 
     struct FakeEnv(HashMap<String, String>);
@@ -125,6 +126,7 @@ min_native_balance = 100000000
             &signers,
             rpc,
             &transport(),
+            Arc::new(OsEntropy),
             Arc::new(MetricsObserver),
         )
         .unwrap();
@@ -218,6 +220,7 @@ min_native_balance = 100000000
             &signers,
             rpc,
             &transport(),
+            Arc::new(OsEntropy),
             Arc::new(MetricsObserver),
         )
         .unwrap();
@@ -234,6 +237,7 @@ min_native_balance = 100000000
             &signers,
             Vec::new(),
             &transport(),
+            Arc::new(OsEntropy),
             Arc::new(MetricsObserver),
         )
         .unwrap_err();

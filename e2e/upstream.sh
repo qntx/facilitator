@@ -66,7 +66,9 @@ if [ ! -d "$UPSTREAM/.git" ]; then
   git clone --filter=blob:none https://github.com/x402-foundation/x402 "$UPSTREAM"
 fi
 git -C "$UPSTREAM" remote set-url origin https://github.com/x402-foundation/x402
-git -C "$UPSTREAM" fetch origin "$UPSTREAM_COMMIT"
+if ! git -C "$UPSTREAM" cat-file -e "$UPSTREAM_COMMIT" 2>/dev/null; then
+  git -C "$UPSTREAM" fetch origin "$UPSTREAM_COMMIT"
+fi
 git -C "$UPSTREAM" checkout --force --detach "$UPSTREAM_COMMIT"
 git -C "$UPSTREAM" reset --hard "$UPSTREAM_COMMIT"
 git -C "$UPSTREAM" clean -fd -- e2e
@@ -142,11 +144,12 @@ deploy_create2() {
 read -r DEPLOYER_KEY DEPLOYER_ADDR <<<"$(wallet_new)"
 read -r FACILITATOR_EVM_PRIVATE_KEY FACILITATOR_EVM_ADDR <<<"$(wallet_new)"
 read -r CLIENT_EVM_PRIVATE_KEY CLIENT_EVM_ADDR <<<"$(wallet_new)"
+read -r COLDSTART_FUNDER_EVM_PRIVATE_KEY COLDSTART_FUNDER_EVM_ADDR <<<"$(wallet_new)"
 read -r _ SERVER_EVM_ADDRESS <<<"$(wallet_new)"
-for addr in "$DEPLOYER_ADDR" "$FACILITATOR_EVM_ADDR" "$CLIENT_EVM_ADDR"; do
+for addr in "$DEPLOYER_ADDR" "$FACILITATOR_EVM_ADDR" "$CLIENT_EVM_ADDR" "$COLDSTART_FUNDER_EVM_ADDR"; do
   cast rpc anvil_setBalance "$addr" 0x56bc75e2d63100000 --rpc-url "$EVM_RPC" >/dev/null
 done
-creation="$(tr -d ' \n' < crates/facilitator/tests/fixtures/TestUSDC.hex)"
+creation="$(tr -d ' \n' < crates/facilitator/tests/fixtures/TestUSDCPermit.hex)"
 args="$(cast abi-encode 'constructor(string,string)' USDC 2 | sed 's/^0x//')"
 EVM_ASSET="$(cast send --private-key "$DEPLOYER_KEY" --rpc-url "$EVM_RPC" --gas-limit 8000000 --json --create "${creation}${args}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["contractAddress"])')"
 cast send --private-key "$DEPLOYER_KEY" --rpc-url "$EVM_RPC" --json "$EVM_ASSET" 'mint(address,uint256)' "$CLIENT_EVM_ADDR" 100000000 >/dev/null
@@ -243,7 +246,7 @@ export EVM_TESTNET_CAIP2="$EVM_NETWORK" SVM_TESTNET_CAIP2="$SVM_NETWORK"
 export EVM_TESTNET_RPC_URL="$EVM_RPC" SVM_TESTNET_RPC_URL="$SVM_RPC"
 export EVM_ASSET SVM_ASSET EVM_PERMIT2_ASSET="$EVM_ASSET"
 export SERVER_EVM_ADDRESS SERVER_SVM_ADDRESS CLIENT_EVM_PRIVATE_KEY CLIENT_SVM_PRIVATE_KEY
-export FACILITATOR_EVM_PRIVATE_KEY FACILITATOR_SVM_PRIVATE_KEY
+export FACILITATOR_EVM_PRIVATE_KEY FACILITATOR_SVM_PRIVATE_KEY COLDSTART_FUNDER_EVM_PRIVATE_KEY
 
 echo "== upstream dependencies =="
 check_disk
@@ -302,7 +305,7 @@ set +e
 (cd "$UPSTREAM/e2e" && corepack pnpm test --testnet --versions=2 --transport=http \
   --families=evm,svm --schemes=exact,upto --facilitators=rust \
   --servers="$servers" --clients="$clients" ${parallel_args[@]+"${parallel_args[@]}"} -v \
-  --log="$LOG_DIR/e2e.log" --output-json="$LOG_DIR/results.json") \
+  --log="$LOG_DIR/e2e.log" --output-json="$LOG_DIR/results.json" "$@") \
   >"$LOG_DIR/harness.log" 2>&1
 overall=$?
 set -e

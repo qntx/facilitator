@@ -793,24 +793,446 @@ async fn upto_above_maximum_ok(
         && after == before
 }
 
-async fn upto_gas_sponsoring_rejected_ok(
+fn server_declaration() -> Extensions {
+    let mut outer = serde_json::Map::new();
+    outer.insert(
+        r402::extensions::eip2612_gas::EIP2612_GAS_SPONSORING_KEY.to_owned(),
+        r402::extensions::eip2612_gas::declaration(),
+    );
+    Extensions(outer)
+}
+
+fn erc20_extensions() -> Extensions {
+    let mut outer = serde_json::Map::new();
+    outer.insert(
+        "erc20ApprovalGasSponsoring".to_owned(),
+        json!({"info": {"signedTransaction": "0xdeadbeef"}}),
+    );
+    Extensions(outer)
+}
+
+fn exact_requirements(chain: &Chain, asset: Address, amount: u128) -> PaymentRequirements {
+    PaymentRequirements {
+        scheme: "exact".parse().unwrap(),
+        network: "eip155:31337".parse().unwrap(),
+        amount: Amount::from(amount),
+        asset: asset.to_string(),
+        pay_to: chain.merchant_address.to_string(),
+        max_timeout_seconds: 60,
+        extra: Some(
+            json!({"assetTransferMethod":"permit2","name":"USDC","version":"2"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    }
+}
+
+fn payment_request(
+    requirements: &PaymentRequirements,
+    payload: r402::core::wire::Object,
+    extensions: Option<Extensions>,
+) -> PaymentRequest {
+    PaymentRequest {
+        x402_version: X402Version,
+        payment_payload: PaymentPayload {
+            x402_version: X402Version,
+            resource: None,
+            accepted: requirements.clone(),
+            payload,
+            extensions,
+        },
+        payment_requirements: requirements.clone(),
+    }
+}
+
+async fn exact_payment_for(
+    chain: &Chain,
+    payer_key: &str,
+    asset: Address,
+    amount: u128,
+    extensions: Option<Extensions>,
+) -> PaymentRequest {
+    let requirements = exact_requirements(chain, asset, amount);
+    let signer = LocalSigner::from_hex(payer_key).unwrap();
+    let client = ExactEvmClient::new(signer, OsEntropy);
+    let output = client
+        .create_payload(
+            &requirements,
+            &PayloadContext {
+                now: unix_now(),
+                extensions: None,
+            },
+        )
+        .await
+        .unwrap();
+    payment_request(&requirements, output.payload, extensions)
+}
+
+async fn exact_eip2612_payment(chain: &Chain) -> (PaymentRequest, Extensions) {
+    let requirements = exact_requirements(chain, chain.permit_token, AMOUNT);
+    let server = server_declaration();
+    let signer = LocalSigner::from_hex(&chain.gasless_exact_key).unwrap();
+    let client = ExactEvmClient::new(signer, OsEntropy)
+        .with_eip2612_gas_sponsoring(buyer_evm_provider(chain));
+    let output = client
+        .create_payload(
+            &requirements,
+            &PayloadContext {
+                now: unix_now(),
+                extensions: Some(&server),
+            },
+        )
+        .await
+        .unwrap();
+    let overlay = output
+        .extensions
+        .expect("client produced the permit overlay");
+    let merged = r402::core::extension::merge(&server, &overlay, &[]);
+    let request = payment_request(&requirements, output.payload, Some(merged.clone()));
+    (request, merged)
+}
+
+async fn upto_eip2612_payment(chain: &Chain, charge: u128) -> (PaymentRequest, Extensions) {
+    let requirements = upto_requirements(
+        chain,
+        chain.permit_token,
+        "permit2",
+        UPTO_MAXIMUM,
+        address(1),
+    );
+    let server = server_declaration();
+    let signer = LocalSigner::from_hex(&chain.gasless_upto_key).unwrap();
+    let client = UptoEvmClient::new(signer, OsEntropy)
+        .with_eip2612_gas_sponsoring(buyer_evm_provider(chain));
+    let output = client
+        .create_payload(
+            &requirements,
+            &PayloadContext {
+                now: unix_now(),
+                extensions: Some(&server),
+            },
+        )
+        .await
+        .unwrap();
+    let overlay = output
+        .extensions
+        .expect("client produced the permit overlay");
+    let merged = r402::core::extension::merge(&server, &overlay, &[]);
+    let mut request = payment_request(&requirements, output.payload, Some(merged.clone()));
+    request.payment_requirements.amount = Amount::from(charge);
+    (request, merged)
+}
+
+fn permit_amount(extensions: &Extensions) -> Option<U256> {
+    extensions
+        .0
+        .get(r402::extensions::eip2612_gas::EIP2612_GAS_SPONSORING_KEY)?
+        .get("info")?
+        .get("amount")?
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+fn topic_address(topic: &Value) -> Option<Address> {
+    let bytes = hex::decode(topic.as_str()?.strip_prefix("0x")?).ok()?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    Some(Address::from_slice(&bytes[12..]))
+}
+
+fn transfer_amount(receipt: &Value, token: Address, from: Address, to: Address) -> Option<U256> {
+    let transfer_topic = format!(
+        "0x{}",
+        hex::encode(keccak256(b"Transfer(address,address,uint256)"))
+    );
+    for log in receipt.get("logs")?.as_array()? {
+        let log_token: Address = log.get("address")?.as_str()?.parse().ok()?;
+        let topics = log.get("topics")?.as_array()?;
+        if log_token != token
+            || topics.len() < 3
+            || topics[0].as_str() != Some(transfer_topic.as_str())
+            || topic_address(&topics[1]) != Some(from)
+            || topic_address(&topics[2]) != Some(to)
+        {
+            continue;
+        }
+        let data = log.get("data")?.as_str()?;
+        return U256::from_str_radix(data.trim_start_matches("0x"), 16).ok();
+    }
+    None
+}
+
+async fn exact_eip2612_settle_ok(
     client: &reqwest::Client,
     chain: &Chain,
-    method: &str,
-    extension: &str,
-    ip: &str,
+    verify_ip: &str,
+    settle_ip: &str,
+    claimant: &str,
 ) -> bool {
-    let mut payment = upto_payment(chain, method, address(1), UPTO_MAXIMUM).await;
-    let mut extensions = serde_json::Map::new();
-    extensions.insert(extension.to_owned(), json!({}));
-    payment.payment_payload.extensions = Some(Extensions(extensions));
+    let payer = LocalSigner::from_hex(&chain.gasless_exact_key)
+        .unwrap()
+        .address();
+    let (payment, extensions) = exact_eip2612_payment(chain).await;
+    let permit_value = permit_amount(&extensions);
+    let (verify_status, verify_json) =
+        post_payment(client, "/verify", &payment, verify_ip, None).await;
+    let allowance_before = token_allowance(&chain.url, chain.permit_token, payer, PERMIT2).await;
+    let native_before = native_balance(&chain.url, payer).await;
+    let (settle_status, settle_json) =
+        post_payment(client, "/settle", &payment, settle_ip, Some(claimant)).await;
+    let native_after = native_balance(&chain.url, payer).await;
+    let allowance_after = token_allowance(&chain.url, chain.permit_token, payer, PERMIT2).await;
+    let transaction = settle_json
+        .get("transaction")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut transfer_ok = false;
+    let mut residue_ok = false;
+    if !transaction.is_empty() {
+        let receipt = receipt(&chain.url, transaction).await;
+        if let Some(transferred) =
+            transfer_amount(&receipt, chain.permit_token, payer, chain.merchant_address)
+        {
+            transfer_ok = transferred == U256::from(AMOUNT);
+            residue_ok = permit_value
+                .and_then(|value| value.checked_sub(transferred))
+                .is_some_and(|expected| allowance_after == expected);
+        }
+    }
+    verify_status == reqwest::StatusCode::OK
+        && verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+        && allowance_before == U256::ZERO
+        && native_before == U256::ZERO
+        && settle_status == reqwest::StatusCode::OK
+        && settle_json.get("success").and_then(Value::as_bool) == Some(true)
+        && transfer_ok
+        && residue_ok
+        && native_after == U256::ZERO
+}
+
+async fn upto_eip2612_settle_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    charge: u128,
+    verify_ip: &str,
+    settle_ip: &str,
+    claimant: &str,
+) -> bool {
+    let payer = LocalSigner::from_hex(&chain.gasless_upto_key)
+        .unwrap()
+        .address();
+    let (payment, extensions) = upto_eip2612_payment(chain, charge).await;
+    let permit_value = permit_amount(&extensions);
     let verify_payment = upto_verify_request(&payment);
-    let (status, body) = post_payment(client, "/verify", &verify_payment, ip, None).await;
+    let (verify_status, verify_json) =
+        post_payment(client, "/verify", &verify_payment, verify_ip, None).await;
+    let allowance_before = token_allowance(&chain.url, chain.permit_token, payer, PERMIT2).await;
+    let native_before = native_balance(&chain.url, payer).await;
+    let (settle_status, settle_json) =
+        post_payment(client, "/settle", &payment, settle_ip, Some(claimant)).await;
+    let native_after = native_balance(&chain.url, payer).await;
+    let allowance_after = token_allowance(&chain.url, chain.permit_token, payer, PERMIT2).await;
+    let transaction = settle_json
+        .get("transaction")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut transfer_ok = false;
+    let mut residue_ok = false;
+    if !transaction.is_empty() {
+        let receipt = receipt(&chain.url, transaction).await;
+        if let Some(transferred) =
+            transfer_amount(&receipt, chain.permit_token, payer, chain.merchant_address)
+        {
+            transfer_ok = transferred == U256::from(charge);
+            residue_ok = permit_value
+                .and_then(|value| value.checked_sub(transferred))
+                .is_some_and(|expected| allowance_after == expected);
+        }
+    }
+    verify_status == reqwest::StatusCode::OK
+        && verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+        && allowance_before == U256::ZERO
+        && native_before == U256::ZERO
+        && settle_status == reqwest::StatusCode::OK
+        && settle_json.get("success").and_then(Value::as_bool) == Some(true)
+        && settle_json.get("amount").and_then(Value::as_str) == Some(charge.to_string().as_str())
+        && transfer_ok
+        && residue_ok
+        && native_after == U256::ZERO
+}
+
+async fn non_permit_eip2612_extensions(
+    chain: &Chain,
+    payer_key: &str,
+    amount: u128,
+    timeout: u64,
+) -> Extensions {
+    let signer = LocalSigner::from_hex(payer_key).unwrap();
+    let payer = signer.address();
+    let deadline = unix_now().as_secs() + timeout;
+    let message = r402::evm::eip712::Eip2612PermitMessage {
+        owner: payer,
+        spender: PERMIT2,
+        value: U256::from(amount),
+        nonce: U256::ZERO,
+        deadline: U256::from(deadline),
+    };
+    let typed = r402::evm::eip712::TypedData::eip2612_permit(
+        "USDC".to_owned(),
+        "2".to_owned(),
+        CHAIN_ID,
+        chain.token,
+        &message,
+    );
+    let signature = signer.sign_typed_data(&typed).await.unwrap();
+    let info = json!({
+        "from": payer.to_string(),
+        "asset": chain.token.to_string(),
+        "spender": PERMIT2.to_string(),
+        "amount": amount.to_string(),
+        "nonce": "0",
+        "deadline": deadline.to_string(),
+        "signature": format!("0x{}", hex::encode(signature)),
+        "version": "1"
+    });
+    let mut overlay = serde_json::Map::new();
+    overlay.insert(
+        r402::extensions::eip2612_gas::EIP2612_GAS_SPONSORING_KEY.to_owned(),
+        json!({"info": info}),
+    );
+    r402::core::extension::merge(&server_declaration(), &Extensions(overlay), &[])
+}
+
+fn non_permit_rejection_ok(status: reqwest::StatusCode, body: &Value) -> bool {
     status == reqwest::StatusCode::OK
         && body.get("isValid").and_then(Value::as_bool) == Some(false)
         && body.get("invalidReason").and_then(Value::as_str) == Some("invalid_payload")
         && body.get("invalidMessage").and_then(Value::as_str)
-            == Some("gas-sponsoring extensions are not supported")
+            == Some("asset does not implement IERC20Permit")
+}
+
+async fn exact_eip2612_non_permit_rejected_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    ip: &str,
+) -> bool {
+    let mut payment = exact_payment_for(chain, &chain.buyer_key, chain.token, AMOUNT, None).await;
+    payment.payment_payload.extensions =
+        Some(non_permit_eip2612_extensions(chain, &chain.buyer_key, AMOUNT, 60).await);
+    let (status, body) = post_payment(client, "/verify", &payment, ip, None).await;
+    // r402 9a9b689 crates/r402-evm/src/gas_sponsoring.rs:43-47 builds this
+    // invalid_payload message, and :186-188 returns it when the asset probe
+    // proves the token has no IERC20Permit surface.
+    non_permit_rejection_ok(status, &body)
+}
+
+async fn upto_eip2612_non_permit_rejected_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    ip: &str,
+) -> bool {
+    let mut payment = upto_payment(chain, "permit2", address(1), UPTO_MAXIMUM).await;
+    payment.payment_payload.extensions =
+        Some(non_permit_eip2612_extensions(chain, &chain.buyer_key, UPTO_MAXIMUM, 300).await);
+    let verify_payment = upto_verify_request(&payment);
+    let (status, body) = post_payment(client, "/verify", &verify_payment, ip, None).await;
+    // r402 9a9b689 crates/r402-evm/src/gas_sponsoring.rs:43-47 builds this
+    // invalid_payload message, and :186-188 returns it when the asset probe
+    // proves the token has no IERC20Permit surface.
+    non_permit_rejection_ok(status, &body)
+}
+
+async fn erc20_exact_allowed_settle_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    verify_ip: &str,
+    settle_ip: &str,
+    claimant: &str,
+) -> bool {
+    let payment = exact_payment_for(
+        chain,
+        &chain.buyer_key,
+        chain.token,
+        AMOUNT,
+        Some(erc20_extensions()),
+    )
+    .await;
+    let (verify_status, verify_json) =
+        post_payment(client, "/verify", &payment, verify_ip, None).await;
+    let (settle_status, settle_json) =
+        post_payment(client, "/settle", &payment, settle_ip, Some(claimant)).await;
+    verify_status == reqwest::StatusCode::OK
+        && verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+        && settle_status == reqwest::StatusCode::OK
+        && settle_json.get("success").and_then(Value::as_bool) == Some(true)
+}
+
+async fn erc20_upto_allowed_settle_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    charge: u128,
+    verify_ip: &str,
+    settle_ip: &str,
+    claimant: &str,
+) -> bool {
+    let mut payment = upto_payment(chain, "permit2", address(1), charge).await;
+    payment.payment_payload.extensions = Some(erc20_extensions());
+    let verify_payment = upto_verify_request(&payment);
+    let (verify_status, verify_json) =
+        post_payment(client, "/verify", &verify_payment, verify_ip, None).await;
+    let (settle_status, settle_json) =
+        post_payment(client, "/settle", &payment, settle_ip, Some(claimant)).await;
+    verify_status == reqwest::StatusCode::OK
+        && verify_json.get("isValid").and_then(Value::as_bool) == Some(true)
+        && settle_status == reqwest::StatusCode::OK
+        && settle_json.get("success").and_then(Value::as_bool) == Some(true)
+        && settle_json.get("amount").and_then(Value::as_str) == Some(charge.to_string().as_str())
+}
+
+fn allowance_rejection_ok(status: reqwest::StatusCode, body: &Value) -> bool {
+    status == reqwest::StatusCode::OK
+        && body.get("isValid").and_then(Value::as_bool) == Some(false)
+        && body.get("invalidReason").and_then(Value::as_str) == Some("permit2_allowance_required")
+}
+
+async fn erc20_exact_zero_allowance_rejected_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    ip: &str,
+) -> bool {
+    let payment = exact_payment_for(
+        chain,
+        &chain.erc20_zero_key,
+        chain.token,
+        AMOUNT,
+        Some(erc20_extensions()),
+    )
+    .await;
+    let (status, body) = post_payment(client, "/verify", &payment, ip, None).await;
+    allowance_rejection_ok(status, &body)
+}
+
+async fn erc20_upto_zero_allowance_rejected_ok(
+    client: &reqwest::Client,
+    chain: &Chain,
+    ip: &str,
+) -> bool {
+    let mut payment = upto_payment_for(
+        chain,
+        &chain.erc20_zero_key,
+        chain.token,
+        "permit2",
+        address(1),
+        UPTO_MAXIMUM,
+    )
+    .await;
+    payment.payment_payload.extensions = Some(erc20_extensions());
+    let verify_payment = upto_verify_request(&payment);
+    let (status, body) = post_payment(client, "/verify", &verify_payment, ip, None).await;
+    allowance_rejection_ok(status, &body)
 }
 
 async fn upto_wrong_facilitator_ok(
@@ -985,7 +1407,7 @@ SVM_RPC_URL_2={}
         "case07_supported_exact",
         supported_status == 200
             && supported_json.get("kinds") == Some(&expected_kinds)
-            && supported_json.get("extensions") == Some(&json!([]))
+            && supported_json.get("extensions") == Some(&json!(["eip2612GasSponsoring"]))
             && supported_json.get("signers") == Some(&expected_signers),
     );
     let health = get_json(&client, "/healthz", None, &next_ip()).await;
@@ -1275,20 +1697,6 @@ SVM_RPC_URL_2={}
             above,
         );
 
-        for (extension, label) in [
-            ("eip2612GasSponsoring", "eip2612_gas_sponsoring"),
-            ("erc20ApprovalGasSponsoring", "erc20_gas_sponsoring"),
-        ] {
-            let gas_sponsoring =
-                upto_gas_sponsoring_rejected_ok(&client, &chain, method, extension, &next_ip())
-                    .await;
-            result(
-                &mut table,
-                &format!("case_upto_{prefix}_{label}_rejected"),
-                gas_sponsoring,
-            );
-        }
-
         let expected_reason = if eip3009 {
             "invalid_upto_evm_eip3009_facilitator_mismatch"
         } else {
@@ -1302,6 +1710,93 @@ SVM_RPC_URL_2={}
             wrong_facilitator,
         );
     }
+
+    let exact_eip2612 = exact_eip2612_settle_ok(
+        &client,
+        &chain,
+        &next_ip(),
+        &next_ip(),
+        "exact-eip2612-gasless",
+    )
+    .await;
+    result(
+        &mut table,
+        "case_exact_permit2_eip2612_gas_sponsoring_settle",
+        exact_eip2612,
+    );
+
+    let upto_eip2612 = upto_eip2612_settle_ok(
+        &client,
+        &chain,
+        6_000,
+        &next_ip(),
+        &next_ip(),
+        "upto-eip2612-gasless",
+    )
+    .await;
+    result(
+        &mut table,
+        "case_upto_permit2_eip2612_gas_sponsoring_settle",
+        upto_eip2612,
+    );
+
+    let exact_non_permit = exact_eip2612_non_permit_rejected_ok(&client, &chain, &next_ip()).await;
+    result(
+        &mut table,
+        "case_exact_permit2_eip2612_non_permit_asset_rejected",
+        exact_non_permit,
+    );
+
+    let upto_non_permit = upto_eip2612_non_permit_rejected_ok(&client, &chain, &next_ip()).await;
+    result(
+        &mut table,
+        "case_upto_permit2_eip2612_non_permit_asset_rejected",
+        upto_non_permit,
+    );
+
+    let erc20_exact_allowed = erc20_exact_allowed_settle_ok(
+        &client,
+        &chain,
+        &next_ip(),
+        &next_ip(),
+        "exact-erc20-ignored",
+    )
+    .await;
+    result(
+        &mut table,
+        "case_exact_permit2_erc20_gas_sponsoring_ignored_settle",
+        erc20_exact_allowed,
+    );
+
+    let erc20_upto_allowed = erc20_upto_allowed_settle_ok(
+        &client,
+        &chain,
+        3_000,
+        &next_ip(),
+        &next_ip(),
+        "upto-erc20-ignored",
+    )
+    .await;
+    result(
+        &mut table,
+        "case_upto_permit2_erc20_gas_sponsoring_ignored_settle",
+        erc20_upto_allowed,
+    );
+
+    let erc20_exact_zero =
+        erc20_exact_zero_allowance_rejected_ok(&client, &chain, &next_ip()).await;
+    result(
+        &mut table,
+        "case_exact_permit2_erc20_zero_allowance_rejected",
+        erc20_exact_zero,
+    );
+
+    let erc20_upto_zero = erc20_upto_zero_allowance_rejected_ok(&client, &chain, &next_ip()).await;
+    result(
+        &mut table,
+        "case_upto_permit2_erc20_zero_allowance_rejected",
+        erc20_upto_zero,
+    );
 
     let underfunded_payment = smoke_payment(&chain).await;
     let underfunded_body = serde_json::to_vec(&underfunded_payment).unwrap();

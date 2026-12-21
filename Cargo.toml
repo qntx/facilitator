@@ -16,9 +16,9 @@ readme       = "README.md"
 
 [workspace.dependencies]
 # r402 is consumed as a git dependency pinned to a commit on r402 main; the cutover PR replaces it with crates.io versions.
-r402            = { git = "https://github.com/qntx/r402", rev = "1a6d222caeefba09b093b4930148dcb3499dc0a2", default-features = false }
-r402-testkit    = { git = "https://github.com/qntx/r402", rev = "1a6d222caeefba09b093b4930148dcb3499dc0a2", default-features = false }
-r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "1a6d222caeefba09b093b4930148dcb3499dc0a2" }
+r402            = { git = "https://github.com/qntx/r402", rev = "9a9b6897e52926b7d195d5bb5d8273525bbf964a", default-features = false }
+r402-testkit    = { git = "https://github.com/qntx/r402", rev = "9a9b6897e52926b7d195d5bb5d8273525bbf964a", default-features = false }
+r402-ledger-sql = { git = "https://github.com/qntx/r402", rev = "9a9b6897e52926b7d195d5bb5d8273525bbf964a" }
 
 tokio                       = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 axum                        = { version = "0.8.9", default-features = false }

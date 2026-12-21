@@ -23,3 +23,8 @@ When one EVM network serves both schemes, both mechanisms use the same signer
 account pool and transaction submitter, so nonce ownership remains unified.
 `/supported` is rendered by r402 from the registered mechanisms; `upto` kinds
 carry r402's `assetTransferMethod` and `facilitatorAddress` extra data.
+`/supported.extensions` contains exactly `eip2612GasSponsoring` when at least
+one EVM network is configured and is empty for SVM-only configurations. The
+facilitator never advertises `erc20ApprovalGasSponsoring`: r402 has no atomic
+ERC-20 approval plus settlement path on standard EVM networks, so extension
+data under that key is ignored and the ordinary Permit2 allowance rules apply.

@@ -63,6 +63,7 @@ fn build_supported(env: &Env) -> Result<r402::facilitator::Facilitator, String> 
     let ledger: Arc<dyn SettlementLedger> = Arc::new(MemoryLedger::new(1, clock));
     let spawn: Arc<dyn r402::core::settle::Spawn> = Arc::new(EntrySpawn);
     let transport: Arc<dyn r402::transport::HttpTransport> = Arc::new(FetchTransport);
+    let entropy: Arc<dyn r402::core::entropy::Entropy> = Arc::new(r402::core::entropy::OsEntropy);
     let sponsor = config.limits.svm.ata_sponsorship.as_ref().map(|_| {
         let budget: Arc<dyn r402::svm::sponsor::SponsorBudget> = Arc::new(NeverSponsor);
         budget
@@ -74,6 +75,7 @@ fn build_supported(env: &Env) -> Result<r402::facilitator::Facilitator, String> 
         wiring::Services {
             runtime: runtime(spawn),
             transport,
+            entropy,
             ledger,
             sponsor,
             observer: Arc::new(MetricsObserver),

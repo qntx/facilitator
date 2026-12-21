@@ -17,7 +17,7 @@ name = "facilitator_core"
 path = "src/lib.rs"
 
 [dependencies]
-r402            = { workspace = true, features = ["facilitator", "axum", "evm-facilitator", "evm-rpc", "svm-facilitator", "svm-keypair", "svm-rpc"] }
+r402            = { workspace = true, features = ["facilitator", "axum", "evm-facilitator", "evm-rpc", "svm-facilitator", "svm-keypair", "svm-rpc", "eip2612-gas"] }
 r402-ledger-sql = { workspace = true }
 
 axum             = { workspace = true, features = ["json"] }
