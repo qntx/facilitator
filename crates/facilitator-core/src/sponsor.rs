@@ -63,39 +63,65 @@ fn charge_fault() -> Fault {
 /// Returns [`SponsorStoreError`] when storage fails or the schema does not
 /// match the supported shape exactly.
 pub fn initialise<C: Connection>(conn: &mut C) -> Result<(), SponsorStoreError> {
-    let valid = conn.transaction(Access::Write, |conn| {
-        let tables = conn.query(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'charges')",
-            &[],
-        )?;
-        if tables.is_empty() {
+    let existing = conn
+        .transaction(Access::Read, schema_state)
+        .map_err(initialise_fault)?;
+    if let Some(valid) = existing {
+        return if valid {
+            Ok(())
+        } else {
+            Err(SponsorStoreError::Schema)
+        };
+    }
+    let valid = conn
+        .transaction(Access::Write, |conn| {
+            if let Some(valid) = schema_state(conn)? {
+                return Ok(valid);
+            }
             conn.execute(META_SQL, &[])?;
             conn.execute(CHARGES_SQL, &[])?;
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
                 &[Value::Integer(SCHEMA_VERSION)],
             )?;
-            return Ok(true);
-        }
-        if tables.len() != 2 {
-            return Ok(false);
-        }
-        let rows = conn.query(
-            "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'schema_version'",
-            &[],
-        )?;
-        let version = rows.first().and_then(|row| {
-            row.first()
-                .and_then(|value| value.as_deref())
-                .and_then(|value| value.parse::<i64>().ok())
-        });
-        Ok(version == Some(SCHEMA_VERSION) && schema_matches(&tables))
-    });
-    match valid {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(SponsorStoreError::Schema),
-        Err(fault) => Err(initialise_fault(fault)),
+            Ok(true)
+        })
+        .map_err(initialise_fault)?;
+    if valid {
+        Ok(())
+    } else {
+        Err(SponsorStoreError::Schema)
     }
+}
+
+fn schema_state<C: Connection>(conn: &mut C) -> Result<Option<bool>, StorageFault> {
+    let tables = conn.query(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'charges')",
+        &[],
+    )?;
+    if tables.is_empty() {
+        return Ok(None);
+    }
+    validate_schema(conn, &tables).map(Some)
+}
+
+fn validate_schema<C: Connection>(
+    conn: &mut C,
+    tables: &[Vec<Option<String>>],
+) -> Result<bool, StorageFault> {
+    if tables.len() != 2 {
+        return Ok(false);
+    }
+    let rows = conn.query(
+        "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'schema_version'",
+        &[],
+    )?;
+    let version = rows.first().and_then(|row| {
+        row.first()
+            .and_then(|value| value.as_deref())
+            .and_then(|value| value.parse::<i64>().ok())
+    });
+    Ok(version == Some(SCHEMA_VERSION) && schema_matches(tables))
 }
 
 const fn initialise_fault(fault: StorageFault) -> SponsorStoreError {
