@@ -275,6 +275,23 @@ mod tests {
         assert_eq!(stored, None);
     }
 
+    #[test]
+    fn open_does_not_wait_behind_an_active_writer() {
+        let (_dir, path, clock, _network, _payer) = fixture(3, 86_400);
+        drop(open(&path, 3, Arc::clone(&clock)));
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writer
+            .execute(
+                "UPDATE meta SET value = value WHERE key = 'schema_version'",
+                [],
+            )
+            .unwrap();
+        let clock_trait: Arc<dyn Clock> = clock;
+        assert!(SponsorStore::open(&path, NonZeroU32::new(3).unwrap(), clock_trait).is_ok());
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
+
     fn set_readonly(path: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt as _;
         let mut permissions = std::fs::metadata(path).unwrap().permissions();
